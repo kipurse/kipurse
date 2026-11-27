@@ -15,7 +15,7 @@ final class T1368ApplePayShotsUITests: XCTestCase {
     let ap = el("deposit.applepay"); guard ap.waitForExistence(timeout: 8) else { return }
     var i = 0; while !ap.isHittable && i < 6 { app.swipeUp(); i += 1 }
     ap.tap(); sleep(2); shot(L, "2-applepay-" + tag)
-    if tapContinue { let go = el("applepay.continue"); if go.waitForExistence(timeout: 5) { if !go.isHittable { app.swipeUp() }; shot(L, "3-applepay-" + tag + "-scrolled"); go.tap(); sleep(2); shot(L, "4-after-continue-" + tag) } }
+    if tapContinue { let go = el("applepay.continue"); if go.waitForExistence(timeout: 5) { if !go.isHittable { app.swipeUp() }; shot(L, "3-applepay-" + tag + "-scrolled"); go.tap(); sleep(2); shot(L, "4-after-continue-" + tag); let pay = el("applepay.demoPay"); if pay.waitForExistence(timeout: 4) { pay.tap(); sleep(2); shot(L, "5-arrived-" + tag) } } }
   }
   @MainActor func testZh() { run("zh", [], "deposit", tapContinue: false); run("zh", [], "ready", tapContinue: true); run("zh", ["-kpApplePayOff"], "off", tapContinue: true); run("zh", ["-kpCBV", "later"], "unverified", tapContinue: false) }
   @MainActor func testEn() { run("en", [], "deposit", tapContinue: false); run("en", [], "ready", tapContinue: true); run("en", ["-kpApplePayOff"], "off", tapContinue: true); run("en", ["-kpCBV", "later"], "unverified", tapContinue: false) }

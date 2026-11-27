@@ -37,18 +37,6 @@ final class Batch2UITests: XCTestCase {
     XCTAssertTrue(app.descendants(matching: .any)["全部提现到我的 Coinbase wallet"].firstMatch.exists)
     let shot = XCTAttachment(screenshot: app.screenshot()); shot.lifetime = .keepAlways; shot.name = "t789-emergency-live"; add(shot)
   }
-  /// Onramp: "Buy USDC" opens Coinbase Onramp when the server has it configured, else Coinbase's buy page (both languages).
-  func testBuyUSDCOnrampAndFallback() {
-    for (mock, lang, prefix) in [(true, "zh", "https://pay.coinbase.com/buy/select-asset?sessionToken="), (false, "en", "https://www.coinbase.com/buy/usdc")] {
-      app = XCUIApplication(); app.launchArguments = ["-demo", "main", "-tab", "home", "-kp.lang", lang] + (mock ? ["-kpOnrampMock"] : []); app.launch()
-      let d = app.buttons["home.deposit"].firstMatch; XCTAssertTrue(d.waitForExistence(timeout: 10), lang); d.tap()
-      let o = app.buttons["deposit.other"].firstMatch; XCTAssertTrue(o.waitForExistence(timeout: 8), lang); for _ in 0..<4 where !o.isHittable { app.swipeUp() }; o.tap()
-      _ = prefix   // t885: the Coinbase-account (exchange / Onramp) buy is gone; only the Coinbase Wallet transfer remains
-      let c = app.buttons["deposit.coinbase"].firstMatch; XCTAssertTrue(c.waitForExistence(timeout: 8), lang); XCTAssertTrue(c.label.contains(lang == "zh" ? "Coinbase 钱包" : "Coinbase Wallet"), c.label)
-      XCTAssertFalse(app.buttons["deposit.buy"].exists, lang)
-      app.terminate()
-    }
-  }
   /// t635: no Coinbase Verified Account attestation -> the Apple Pay sheet shows the 4-step guide instead of buying; once verified it continues.
   func testApplePayNeedsCoinbaseVerification() throws {
     for lang in ["zh", "en"] {
@@ -57,40 +45,46 @@ final class Batch2UITests: XCTestCase {
       let ap = app.buttons["deposit.applepay"].firstMatch; XCTAssertTrue(ap.waitForExistence(timeout: 8), lang); ap.tap()
       XCTAssertTrue(app.staticTexts["applepay.needsVerify"].waitForExistence(timeout: 8), lang)
       XCTAssertTrue(app.staticTexts["cbv.title"].exists || app.otherElements["cbv.title"].exists || app.staticTexts["cbv.progress"].exists, "4-step guide shown")
-      XCTAssertFalse(app.buttons["applepay.continue"].exists, "cannot reach the Coinbase page unverified")
+      XCTAssertFalse(app.buttons["applepay.continue"].exists, "cannot reach the purchase step unverified")
       for _ in 0..<3 { let r = app.buttons["cbv.recheck"].firstMatch; if r.waitForExistence(timeout: 3) { if !r.isHittable { app.swipeUp() }; r.tap() }; if app.buttons["applepay.continue"].waitForExistence(timeout: 3) { break } }
       XCTAssertTrue(app.buttons["applepay.continue"].waitForExistence(timeout: 8), "verified -> the explaining page with Continue (\(lang))")
       app.terminate()
     }
   }
-  /// t1368 (decision 172): Apple Pay [zh] = explaining page -> Continue -> Coinbase's hosted buy page (USDC, Base, Apple Pay preselected). No email / phone screens at all.
-  func testApplePayOpensCoinbaseHostedPage() throws {
+  /// t1384 (decision 175): Apple Pay [zh] = explaining page -> Continue -> Coinbase's Apple Pay page INSIDE the app (embedded order; Coinbase checks email/phone itself,
+  /// sends the USDC straight to this wallet). No email / phone screens, no Coinbase sign-in, nothing that can leave coins in a Coinbase account.
+  func testApplePayEmbeddedDirectToWallet() throws {
     for lang in ["zh", "en"] {
       app = XCUIApplication(); app.launchArguments = ["-demo", "main", "-tab", "home", "-kp.lang", lang, "-kpApplePayMock"]; app.launch()
       let d = app.buttons["home.deposit"].firstMatch; XCTAssertTrue(d.waitForExistence(timeout: 10), lang); d.tap()
       let ap = app.buttons["deposit.applepay"].firstMatch; XCTAssertTrue(ap.waitForExistence(timeout: 8), lang); ap.tap()
       let go = app.buttons["applepay.continue"].firstMatch; XCTAssertTrue(go.waitForExistence(timeout: 8), lang)
       XCTAssertTrue(app.staticTexts["applepay.intro"].exists, "explains the next step before leaving (0A#10.6)")
-      for id in ["applepay.phone", "applepay.email", "applepay.phone.code", "applepay.email.code"] { XCTAssertFalse(app.descendants(matching: .any)[id].exists, "no \(id) control") }
+      for id in ["applepay.phone", "applepay.email", "applepay.phone.code", "applepay.email.code", "applepay.agree", "applepay.order"] { XCTAssertFalse(app.descendants(matching: .any)[id].exists, "no \(id) control") }
       XCTAssertEqual(app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH 'applepay'")).count, 0, "no email / phone / code fields in the Apple Pay path")
-      XCTAssertFalse(app.buttons["applepay.agree"].exists); XCTAssertFalse(app.buttons["applepay.order"].exists)
-      XCTAssertFalse(app.descendants(matching: .any)["debug.launch"].exists, "nothing opens until Continue")
+      XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] 'may stay' OR label CONTAINS '可能先留在'")).firstMatch.exists, "nothing promises or allows a hold in Coinbase")
+      XCTAssertFalse(app.descendants(matching: .any)["debug.launch"].exists, "nothing loads until Continue")
       if !go.isHittable { app.swipeUp() }
       go.tap()
       let dl = app.descendants(matching: .any)["debug.launch"].firstMatch; XCTAssertTrue(dl.waitForExistence(timeout: 8), lang)
-      for want in ["pay.coinbase.com", "defaultPaymentMethod=APPLE_PAY", "defaultAsset=USDC", "defaultNetwork=base"] { XCTAssertTrue(dl.label.contains(want), "\(want) in \(dl.label)") }
+      XCTAssertTrue(dl.label.contains("pay.coinbase.com"), dl.label); XCTAssertFalse(dl.label.contains("coinbase.com/buy"), "never the buy page that can hold coins")
+      let pay = app.buttons["applepay.demoPay"].firstMatch; XCTAssertTrue(pay.waitForExistence(timeout: 8), lang)
+      XCTAssertFalse(app.descendants(matching: .any)["applepay.arrived"].exists, "no arrived before paying")
+      pay.tap()
+      let arr = app.descendants(matching: .any)["applepay.arrived"].firstMatch; XCTAssertTrue(arr.waitForExistence(timeout: 10), lang); XCTAssertTrue(arr.label.contains("19.40"), arr.label)
       app.terminate()
     }
   }
-  /// Coinbase's session not available -> honest "can't open" message, nothing opens, still no purchase step.
+  /// Coinbase not enabled / refused -> honest "not available, no money moved", nothing loads, still no purchase step, no fallback page.
   func testApplePayUnavailableState() throws {
     for lang in ["zh", "en"] {
       app = XCUIApplication(); app.launchArguments = ["-demo", "main", "-tab", "home", "-kp.lang", lang, "-kpApplePayMock", "-kpApplePayOff"]; app.launch()
       let d = app.buttons["home.deposit"].firstMatch; XCTAssertTrue(d.waitForExistence(timeout: 10)); d.tap()
       let ap = app.buttons["deposit.applepay"].firstMatch; XCTAssertTrue(ap.waitForExistence(timeout: 8)); XCTAssertEqual(app.buttons.matching(identifier: "deposit.applepay").count, 1); ap.tap()
       let go = app.buttons["applepay.continue"].firstMatch; XCTAssertTrue(go.waitForExistence(timeout: 8)); if !go.isHittable { app.swipeUp() }; go.tap()
-      let u = app.descendants(matching: .any)["applepay.unavailable"].firstMatch; XCTAssertTrue(u.waitForExistence(timeout: 8)); XCTAssertTrue(u.label.contains(lang == "zh" ? "没法打开" : "can't open"), u.label)
-      XCTAssertFalse(app.descendants(matching: .any)["debug.launch"].exists, "never opens a page whose destination we did not set")
+      let u = app.descendants(matching: .any)["applepay.unavailable"].firstMatch; XCTAssertTrue(u.waitForExistence(timeout: 8)); XCTAssertTrue(u.label.contains(lang == "zh" ? "钱没有动" : "No money moved"), u.label)
+      XCTAssertFalse(app.descendants(matching: .any)["debug.launch"].exists, "never opens a page when Apple Pay buying is not available")
+      XCTAssertFalse(app.buttons["applepay.demoPay"].exists)
       app.terminate()
     }
   }

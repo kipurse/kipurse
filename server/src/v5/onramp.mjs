@@ -77,6 +77,16 @@ export function createApplePay({env=process.env,fetchFn=globalThis.fetch,jwt,kv,
   const VK=w=>`onrampv:${lc(w)}`,OK=(w,ref)=>`onrampo:${lc(w)}:${ref}`;const vget=w=>kv?.get(VK(w))??{};const vput=(w,v)=>kv?.put(VK(w),v,61*86400e3);
   const verified=(v,ch)=>v[ch]&&v[ch].exp>now();
   const cbErr=(st,j)=>({ok:false,error:'coinbase_'+String(j?.errorType??st),message:String(j?.errorMessage??'').slice(0,200)});
+  /** shared by order() and orderEmbedded(): place the Coinbase order; never accept a destination other than this wallet. */
+  const place=async(wallet,ref,body,m)=>{
+      const [st,j]=await call('POST','/platform/v2/onramp/orders',body);const o=j?.order??{};
+      log('onramp_applepay_order',{wallet:mask(wallet),ref,status:st,mode:m,orderStatus:o.status??null});
+      if(st>=300||!o.orderId||!j?.paymentLink?.url)return [st>=500?502:400,cbErr(st,j)];
+      if(lc(o.destinationAddress)!==lc(wallet))return [502,{ok:false,error:'wrong_destination'}];   // never show a pay button for another address
+      let url;try{const u=new URL(j.paymentLink.url);if(u.protocol!=='https:'||!/(^|\.)coinbase\.com$/.test(u.hostname))throw 0;if(m==='sandbox')u.searchParams.set('useApplePaySandbox','true');url=u.toString();}catch{return [502,{ok:false,error:'bad_payment_link'}];}
+      kv?.put(OK(wallet,ref),{orderId:String(o.orderId),created:now()},7*86400e3);
+      return [200,{ok:true,ref,url,sandbox:m==='sandbox',amount:o.purchaseAmount??null,paymentTotal:o.paymentTotal??null,fees:o.fees??null,destination:mask(wallet)}];
+  };
   return {mode,
     info(wallet){const v=vget(wallet);return {ok:true,mode:mode(),phoneVerified:!!verified(v,'sms'),emailVerified:!!verified(v,'email'),phone:verified(v,'sms')?maskPhone(v.sms.dest):null,email:verified(v,'email')?maskEmail(v.email.dest):null,
       terms:['https://www.coinbase.com/legal/guest-checkout/us','https://www.coinbase.com/legal/user_agreement','https://www.coinbase.com/legal/privacy']};},
@@ -100,13 +110,17 @@ export function createApplePay({env=process.env,fetchFn=globalThis.fetch,jwt,kv,
       const body={partnerUserRef:ref,destinationAddress:wallet,destinationNetwork:'base',purchaseCurrency:'USDC',paymentCurrency:'USD',paymentAmount:a.toFixed(2),paymentMethod:'GUEST_CHECKOUT_APPLE_PAY',
         email:v.email.dest,phoneNumber:v.sms.dest,phoneNumberVerifiedAt:v.sms.at,agreementAcceptedAt:new Date(ag).toISOString(),...(v.sms.id?{smsVerificationId:v.sms.id}:{}),...(v.email.id?{emailVerificationId:v.email.id}:{}),
         ...(clientIp&&/^[0-9a-fA-F:.]{3,45}$/.test(clientIp)?{clientIp}:{})};
-      const [st,j]=await call('POST','/platform/v2/onramp/orders',body);const o=j?.order??{};
-      log('onramp_applepay_order',{wallet:mask(wallet),ref,status:st,mode:m,orderStatus:o.status??null});
-      if(st>=300||!o.orderId||!j?.paymentLink?.url)return [st>=500?502:400,cbErr(st,j)];
-      if(lc(o.destinationAddress)!==lc(wallet))return [502,{ok:false,error:'wrong_destination'}];   // never show a pay button for another address
-      let url;try{const u=new URL(j.paymentLink.url);if(u.protocol!=='https:'||!/(^|\.)coinbase\.com$/.test(u.hostname))throw 0;if(m==='sandbox')u.searchParams.set('useApplePaySandbox','true');url=u.toString();}catch{return [502,{ok:false,error:'bad_payment_link'}];}
-      kv?.put(OK(wallet,ref),{orderId:String(o.orderId),created:now()},7*86400e3);
-      return [200,{ok:true,ref,url,sandbox:m==='sandbox',amount:o.purchaseAmount??null,paymentTotal:o.paymentTotal??null,fees:o.fees??null,destination:mask(wallet)}];},
+      return place(wallet,ref,body,m);},
+    /** t1384 (decision 175): EMBEDDED order. Kipurse sends NO email / phone: Coinbase collects and verifies them on its own page inside the webview
+     *  (needs Coinbase to enable embedded orders for the app). Guest checkout => there is no Coinbase account to hold coins: Coinbase buys and
+     *  sends straight to destinationAddress = this wallet (Base, USDC); a failed send refunds the card. Any failure => "not available, no money moved". */
+    async orderEmbedded(wallet,{amount,clientIp}={}){const m=mode();if(m==='off')return [200,{ok:false,error:'applepay_not_enabled'}];
+      if(!ADDR.test(String(wallet??'')))return [400,{ok:false,error:'no_wallet'}];
+      const a=Number(amount);if(!Number.isFinite(a)||a<5||a>500)return [400,{ok:false,error:'bad_amount',min:5,max:500}];
+      const ref=(m==='sandbox'?'sandbox-':'')+'kp-'+randomBytes(12).toString('hex');
+      const body={partnerUserRef:ref,destinationAddress:wallet,destinationNetwork:'base',purchaseCurrency:'USDC',paymentCurrency:'USD',paymentAmount:a.toFixed(2),paymentMethod:'GUEST_CHECKOUT_APPLE_PAY',
+        ...(clientIp&&/^[0-9a-fA-F:.]{3,45}$/.test(clientIp)?{clientIp}:{})};
+      return place(wallet,ref,body,m);},
     async status(wallet,ref){if(!/^(sandbox-)?kp-[0-9a-f]{24}$/.test(String(ref??'')))return [400,{ok:false,error:'bad_ref'}];const rec=kv?.get(OK(wallet,ref));if(!rec)return [404,{ok:false,error:'unknown_ref'}];
       if(mode()==='off')return [200,{ok:true,ref,state:'unknown'}];
       const [st,j]=await call('GET',`/platform/v2/onramp/orders/${encodeURIComponent(rec.orderId)}`);if(st>=300)return [200,{ok:true,ref,state:'unknown'}];

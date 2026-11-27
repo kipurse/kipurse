@@ -217,7 +217,7 @@ struct DepositView: View {
           HStack { Label(T("Apple Pay 充值", "Add money with Apple Pay"), systemImage: "applelogo").font(.headline); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary) }
             .frame(maxWidth: .infinity, minHeight: 50)
         }.buttonStyle(.bordered).tint(.primary).accessibilityIdentifier("deposit.applepay")
-        .sheet(isPresented: $applePay) { ApplePayHostedSheet().environmentObject(m) }
+        .sheet(isPresented: $applePay) { ApplePayTopUpSheet().environmentObject(m) }
         CoinbaseDepositView(s: s)
         Button { Haptics.tap(); withAnimation { showOther.toggle() } } label: {
           HStack { Label(T("用钱包地址从 Coinbase 钱包转入", "Use the wallet address (from your Coinbase Wallet)"), systemImage: "arrow.left.arrow.right.circle").font(.subheadline.weight(.semibold)); Spacer(); Image(systemName: showOther ? "chevron.up" : "chevron.down") }
@@ -1356,37 +1356,6 @@ struct SuspiciousToggle: View {
 
 // MARK: - UX audit 2026-10-26 additions (copy / layout only; no rule or fee change)
 
-/// Secondary: buy with a Coinbase account (lives under "[zh]").
-struct BuyWithCoinbaseAccount: View {
-  @EnvironmentObject var m: AppModel
-  @State private var busy = false
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Button { Haptics.tap(); Task { await buy() } } label: { Text(busy ? T("正在打开…", "Opening…") : T("用 Coinbase 账户买 USDC", "Buy USDC with a Coinbase account")).font(.subheadline) }.disabled(busy).accessibilityIdentifier("deposit.buy")
-      Text(T("用 Coinbase 账户买时，币可能先留在你的 Coinbase 账户，需要再转一次。", "With a Coinbase account the coins may stay in that account and need one more transfer.")).font(.caption).foregroundStyle(.secondary)
-    }.frame(maxWidth: .infinity, alignment: .leading).card(padding: 16)
-  }
-  /// Onramp session from the server (destination = this wallet only). Not configured / failed -> Coinbase's buy page.
-  func buy() async {
-    busy = true; defer { busy = false }
-    var reply = OnrampReply.fallback(OnrampReply.coinbaseBuy)
-    #if DEBUG
-    if m.demo != nil {
-      if CommandLine.arguments.contains("-kpOnrampMock") { reply = OnrampReply.parse(200, ["ok": true, "ref": "kp-0123456789abcdef01234567", "url": "https://pay.coinbase.com/buy/select-asset?sessionToken=demo&defaultNetwork=base&defaultAsset=USDC&partnerUserRef=kp-0123456789abcdef01234567"]) }
-      switch reply {
-      case .open(let u, let ref): m.lastLaunch = u.absoluteString; if let ref { m.onrampTrack = OnrampTrack(ref: ref) }   // demo: pretend checkout came back
-      case .fallback(let u): m.lastLaunch = u.absoluteString }
-      return
-    }
-    #endif
-    if let (c, j) = try? await MainnetSession.authedPost("phone/onramp/session", ["redirectUrl": "kipurse://deposit-done"]) { reply = OnrampReply.parse(c, j) }
-    switch reply {
-    case .open(let u, let ref): m.onrampBaseline = nil; m.onrampBaseline = await OnrampBaseline.read(wallet: Operator.wallet); m.onrampPendingRef = ref; m.openFreePage(u) { _ in false }   // t1278 (A4) / t1279 (R14): balance + chain head before paying
-    case .fallback(let u): m.onrampBaseline = nil; InApp.open(u)   // t785: stays in the app; t1279: nothing of ours to track
-    }
-  }
-}
-
 /// After checkout: poll the server until the purchase is verified. Never claims "arrived" before the server saw it.
 struct OnrampStatusSheet: View {
   @EnvironmentObject var m: AppModel
@@ -1412,21 +1381,8 @@ struct OnrampStatusSheet: View {
           Label(T("这笔购买没有成功，钱没有到钱包。请在 Coinbase 里查看订单。", "This purchase did not go through and nothing reached your wallet. Check the order in Coinbase."), systemImage: "xmark.octagon.fill").foregroundStyle(Brand.negative).accessibilityIdentifier("onramp.failed")
         case .wrongDestination:
           Label(T("警告：Coinbase 显示这笔发到了别的地址，不是你的 Kipurse 钱包。请立刻联系我们。", "Warning: Coinbase shows this was sent to a different address, not your Kipurse wallet. Contact us now."), systemImage: "exclamationmark.triangle.fill").foregroundStyle(Brand.negative).accessibilityIdentifier("onramp.wrong")
-        case .inCoinbaseAccount:
-          Label(T("币还在你的 Coinbase 账户里", "The coins are still in your Coinbase account"), systemImage: "building.columns.fill").font(.title3.bold()).foregroundStyle(Brand.caution).accessibilityIdentifier("onramp.inCoinbase")
-          Text(T("我们没在你的 Kipurse 钱包里看到这笔。在 Coinbase 页面登录账户购买时，币常常先留在 Coinbase 账户。照下面做一次转账就能转进来：", "We don't see this purchase in your Kipurse wallet. When you buy while signed in to Coinbase, the coins often stay in your Coinbase account. Move them in with one transfer:")).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-          VStack(alignment: .leading, spacing: 6) {
-            Text(T("1. 打开 Coinbase App → 发送", "1. Open the Coinbase app → Send"))
-            Text(T("2. 币种选 USDC", "2. Choose USDC"))
-            Text(T("3. 网络选 Base（一定要选 Base）", "3. Network: Base (it must be Base)"))
-            Text(T("4. 粘贴下面的地址，填金额，发送", "4. Paste the address below, enter the amount, send"))
-          }.font(.subheadline)
-          if !wallet.isEmpty {
-            OwnAddress(address: DemoGuard.active ? DemoAddress.placeholder : wallet, id: "onramp.address", copyable: false)   // t1266: never a real-looking address in the demo
-            BigButton(T("复制地址", "Copy address"), kind: .secondary, icon: "doc.on.doc") { UIPasteboard.general.string = wallet; Haptics.success(); m.toast = T("地址已复制", "Address copied") }.accessibilityIdentifier("onramp.copy")
-          }
-          BigButton(T("打开 Coinbase", "Open Coinbase"), icon: "arrow.up.forward.app") { InApp.open(URL(string: "https://www.coinbase.com/")!) }.accessibilityIdentifier("onramp.openCoinbase")
-          Text(T("转好后，首页余额会在到账后更新。", "Your home balance updates once it arrives.")).font(.footnote).foregroundStyle(.secondary)
+        case .inCoinbaseAccount:   // t1384 (decision 175): no top-up path in the app can leave coins in a Coinbase account; if nothing reached the wallet we just say so
+          Label(T("没有在你的 Kipurse 钱包里看到这笔，钱没有入账。", "We did not see this in your Kipurse wallet. Nothing was added."), systemImage: "info.circle.fill").font(.title3.bold()).accessibilityIdentifier("onramp.inCoinbase")
         }
       }.padding(20) }
       .navigationTitle(T("购买进度", "Purchase status")).navigationBarTitleDisplayMode(.inline)
