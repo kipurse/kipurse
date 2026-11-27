@@ -24,6 +24,15 @@ final class KipurseUITests: XCTestCase {
   func tabCount() -> Int { tabIcons.keys.filter { app.tabBars.buttons.matching(NSPredicate(format: "identifier == %@ OR label IN %@", tabIcons[$0]!, [$0, tabLabelsEN[$0]!])).count > 0 }.count }
   func back() { app.buttons["BackButton"].firstMatch.tap() }
   func reveal(_ e: XCUIElement) { var n = 0; while !e.isHittable && n < 8 { app.swipeUp(); n += 1 } }
+  /// t1396 (decision 182): on shorter screens (iPhone 17) a row can be "hittable" while its centre sits under the tab bar. Scroll it in small steps
+  /// until it is fully above the tab bar, the way a person would; if the list can't bring it there, that is an app bug, so fail loudly.
+  func revealAboveTabBar(_ e: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+    reveal(e); let tb = app.tabBars.firstMatch; var n = 0
+    while tb.exists && e.exists && e.frame.maxY > tb.frame.minY - 4 && n < 10 {
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))); n += 1 }
+    print("t1396 revealAboveTabBar steps=\(n) row=\(e.frame) tabBar=\(tb.frame)")
+    if tb.exists { XCTAssertLessThanOrEqual(e.frame.maxY, tb.frame.minY, "row cannot be scrolled above the tab bar (app bug, not a test issue)", file: file, line: line) }
+  }
   func tapPreset(_ label: String, _ index: Int) { let e = app.buttons.matching(NSPredicate(format: "label == %@", label)).element(boundBy: index); reveal(e); e.tap() }
   /// Sheets slide in; a tap during the animation can be dropped. Wait until the element is hittable and settled, then tap.
   func tapWhenReady(_ e: XCUIElement, timeout: TimeInterval = 8) {
@@ -494,6 +503,7 @@ final class KipurseUITests: XCTestCase {
     let ex = app.buttons["ledger.row.1.explorer"]; XCTAssertFalse(ex.exists, "folded by default")
     if app.buttons["balance.hide"].exists { app.buttons["balance.hide"].tap() }
     XCTAssertTrue(app.staticTexts["−0.03"].exists, "record amounts stay visible with the wallet total hidden")
+    revealAboveTabBar(row)   // t1396 decision 182: on iPhone 17 the row centre was under the tab bar, so the tap hit the tab bar
     row.tap(); XCTAssertTrue(ex.waitForExistence(timeout: 5), "tap opens the details"); shot("ledger-open")
     ex.tap(); XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20), "explorer button opens BaseScan")
   }
