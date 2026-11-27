@@ -5,7 +5,7 @@
 //   ZERO – it holds less: (a) "Buy USDC with card / Apple Pay" via Coinbase Onramp, ONLY when an Onramp provider is configured;
 //          (b) step-by-step "Send from the Coinbase app" with the wallet address, QR code, copy button and a Base-network warning;
 //          (c) "I've sent it, check" which re-reads the wallet balance and reports arrival.
-// Query: ?mode=tap|send forces a state (tap = wallet-only: no exchange/Onramp/Coinbase-app entries), ?amount=<atomic> pre-selects (capped at balance), ?check=1 -> JSON balances, ?buy=1&amt=N -> 302 to Coinbase Onramp (404 when not configured).
+// Query: ?mode=tap|send forces a state (tap = wallet-only: no exchange/Onramp/Coinbase-app entries), ?amount=<atomic> pre-selects (capped at balance), ?check=1 -> JSON balances. (t1388: the old ?buy=1 hosted Coinbase entry was removed.)
 // Kipurse never charges and never sponsors gas here. Nothing is logged.
 import {followMoved} from './tenancy.mjs';import {langOf,X} from './i18n.mjs';import {randomBytes} from 'node:crypto';import {getAddress,parseAbi,encodeFunctionData,decodeFunctionData} from 'viem';
 import {ownAddrHtml} from './addr-display.mjs';
@@ -65,10 +65,9 @@ if(b)b.onclick=function(){if(tm)return;n=0;cs.style.color='';cs.textContent=EN?'
     const svg=await qrSvg(W);
     if(wo)return head+sh+`<div class=c id=wo><b>${t('你的 Coinbase 钱包里没有 USDC','Your Coinbase Wallet has no USDC')}</b><div class=m>${t('可以从别的钱包把 USDC 转到下面这个你自己的启付钱包地址。只转 USDC，网络只能选 Base。','You can send USDC from another wallet to your own Kipurse address below. USDC only, on the Base network only.')}</div></div>
 <div class=qr>${svg}</div><div class=addr>${ownAddrHtml(W,t)}</div><button class=s id=cp>${t('复制地址','Copy address')}</button>${check}`+tail;   // t886: wallet-only, no exchange / Onramp
-    const buy=onramp?`<div class=c><b>${t('还没有 USDC？用银行卡或 Apple Pay 买','No USDC yet? Buy it with a card or Apple Pay')}</b><div class=m>${t('由 Coinbase 处理付款，买到的 USDC 直接进你的启付钱包。Coinbase 的费用会在付款前显示；启付不收费。','Coinbase handles the payment and sends the USDC straight to your Kipurse wallet. Coinbase shows any fee before you pay; Kipurse charges nothing.')}</div>
-<a class=btn id=buy href="/deposit?w=${W}&lang=${lang}&buy=1">${t('用银行卡 / Apple Pay 购买','Buy with card / Apple Pay')}</a></div>`:'';
+    const buy='';   // t1388: no hosted Coinbase buy entry any more
     const low=hasBal?`<a class=lnk href="${q('tap')}">${t(`你的 Coinbase 钱包里有 ${fmt(ob)} USDC，点这里直接转入`,`Your Coinbase Wallet has ${fmt(ob)} USDC — tap to move it in`)}</a>`:'';
-    return head+sh+buy+`<div class=c><b>${onramp?t('或者：从 Coinbase App 转进来','Or: send from the Coinbase app'):t('从 Coinbase App 转进来','Send from the Coinbase app')}</b><ol>
+    return head+sh+buy+`<div class=c><b>${t('从 Coinbase App 转进来','Send from the Coinbase app')}</b><ol>
 <li>${t('打开 Coinbase App。如果里面还没有 USDC，先在 App 里点「买入」，用银行卡或 Apple Pay 买 USDC。','Open the Coinbase app. If you don’t have USDC there yet, tap “Buy” in the app and buy USDC with a card or Apple Pay.')}</li>
 <li>${t('点「发送」，<b>只选 USDC</b>（不要选 USDT、ETH 或其他币），填金额。','Tap “Send”, choose <b>USDC only</b> (not USDT, ETH or any other coin) and enter the amount.')}</li>
 <li>${t('收款地址：扫下面的二维码，或复制地址粘贴进去。','Recipient: scan the QR code below, or copy the address and paste it.')}</li>
@@ -85,11 +84,7 @@ ${check}${low}`+tail;};
     const rec={wallet:getAddress(rec0.wallet),owner:getAddress(rec0.owner)};
     if(u.searchParams.get('check')==='1'){const [o,wb]=await Promise.all([bal(rec.owner),bal(rec.wallet)]);res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
       res.end(JSON.stringify({wallet:wb==null?null:String(wb),owner:o==null?null:String(o)}));return true;}
-    if(u.searchParams.get('buy')==='1'){const t=X(lang);if(!onramp){res.writeHead(404,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});res.end(`<!doctype html><html lang=${lang}><meta charset=utf-8><p>${t('暂时不能用银行卡购买，请用 Coinbase App 转入。','Card purchase isn’t available yet. Please send from the Coinbase app.')}</p></html>`);return true;}
-      {const g=purchaseGate?await purchaseGate(rec.owner,lang):[503,{error:'verify_unavailable'}];if(g){res.writeHead(g[0],{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});res.end(`<!doctype html><html lang=${lang}><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><body style="font:17px -apple-system,sans-serif;max-width:480px;margin:30px auto;padding:0 18px"><p>${String(g[1].detail??'').replace(/[<&]/g,'')}</p><p><a href="https://www.coinbase.com/onchain-verify">coinbase.com/onchain-verify</a></p></body></html>`);return true;}}
-      try{const a=Number(u.searchParams.get('amt'));const s=await onramp.session({address:rec.wallet,amount:a>0&&a<=10000?a:undefined,clientIp:String(req.headers?.['cf-connecting-ip']??'')||undefined,redirectUrl:`${base()}/deposit?w=${rec.wallet}&lang=${lang}`});
-        res.writeHead(302,{location:s.url,'cache-control':'no-store','referrer-policy':'no-referrer'});res.end();}
-      catch{res.writeHead(503,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});res.end(`<!doctype html><html lang=${lang}><meta charset=utf-8><p>${t('Coinbase 购买暂时打不开，请稍后再试，或用 Coinbase App 转入。','Coinbase purchase isn’t available right now. Try again later, or send from the Coinbase app.')}</p></html>`);}return true;}
+    // t1388: the hosted ?buy=1 entry is gone (decision 175/#177): nothing may leave USDC in a Coinbase account. Old links just fall through to the normal page.
     if(u.searchParams.get('stray')==='1'){const sx=await strays(rec.wallet);res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
       res.end(JSON.stringify({wallet:rec.wallet,owner:rec.owner,stray:sx.map(x=>({sym:x.sym,token:x.addr,decimals:x.dec,amount:String(x.amount),shown:fmtU(x.amount,x.dec)}))}));return true;}
     if(u.searchParams.has('ret')){const sym=String(u.searchParams.get('ret'));const asset=STRAY.find(x=>x.sym===sym);const j=(c,o)=>{res.writeHead(c,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(o));};

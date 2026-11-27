@@ -18,13 +18,14 @@ test('t864: session destination is only the given (tenant) wallet, Base, USDC', 
   const r=await o.session(w,{experience:'send'}).catch(e=>[0,{err:String(e)}]);
   if(r[1]?.err||r[1]?.error){ // key loader is file-based; assert routing instead
     const src=readFileSync(new URL('../mainnet/mainnet-owner-launch.mjs',import.meta.url),'utf8');
-    assert.match(src,/ONRAMP\.session\(R\.wallet,/);return; }
+    assert.doesNotMatch(src,/ONRAMP\.session\(R\.wallet,/,'t1388: the launcher no longer opens hosted sessions');return; }
   assert.deepEqual(body.addresses,[{address:w,blockchains:['base']}]);assert.deepEqual(body.assets,['USDC']);assert.match(r[1].url,/defaultExperience=send/);
 });
-test('t864: launcher: onramp session/status accept read-grant phones, session is rate limited, purchase gate kept, destination R.wallet', () => {
+test('t864/t1388: launcher: onramp status accepts read-grant phones; the hosted session route is closed (503, no money moved) and never reaches Coinbase', () => {
   const src=readFileSync(new URL('../mainnet/mainnet-owner-launch.mjs',import.meta.url),'utf8');
-  const line=src.split('\n').find(l=>l.includes("'/phone/onramp/session'"));const rest=src.slice(src.indexOf("'/phone/onramp/session'")).slice(0,1500);
-  assert.ok(line.includes('PS.checkRead'));assert.ok(rest.includes('ONRLIM(R.wallet)'));assert.ok(rest.includes('PGATE(R.owner'));assert.ok(rest.includes('ONRAMP.session(R.wallet,'));
+  const line=src.split('\n').find(l=>l.includes("'/phone/onramp/session'"));
+  assert.ok(line.includes('PS.checkRead'));assert.ok(line.includes('503'));assert.ok(line.includes('noMoneyMoved:true'));
+  assert.ok(!line.includes('ONRAMP.session')&&!line.includes('PGATE')&&!line.includes('ONRLIM'));
   assert.ok(src.split('\n').find(l=>l.includes("'/phone/onramp/status'")).includes('PS.checkRead'));
   assert.ok(!src.split('\n').find(l=>l.includes("'/phone/onramp/applepay")).includes('checkRead'),'Apple Pay stays approver-only');
 });

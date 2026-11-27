@@ -37,7 +37,10 @@ struct ApplePayTopUpSheet: View {
         if CommandLine.arguments.contains("-kpApplePayOff") { return (200, ["ok": false, "error": "applepay_not_enabled"]) }
         m.lastLaunch = "https://pay.coinbase.com/v2/api-onramp/embedded?demo=1&useApplePaySandbox=true"   // demo: record what would load (hidden debug.launch)
         return (200, ["ok": true, "ref": "sandbox-kp-0123456789abcdef01234567", "url": "https://pay.coinbase.com/v2/api-onramp/embedded?demo=1&useApplePaySandbox=true", "sandbox": true])
-      case "status": return (200, ["ok": true, "state": "arrived", "amount": "19.40", "txHash": "0x" + String(repeating: "cd", count: 32)])
+      case "status":   // demo: -kpApplePayStatus arrived|arriving|failed|wrong_destination lets the screenshot / UI tests show every end state
+        let a = CommandLine.arguments; let v = a.firstIndex(of: "-kpApplePayStatus").flatMap { a.indices.contains($0 + 1) ? a[$0 + 1] : nil } ?? "arrived"
+        if v == "arrived" { return (200, ["ok": true, "state": "arrived", "amount": "19.40", "txHash": "0x" + String(repeating: "cd", count: 32)]) }
+        return (200, ["ok": true, "state": v, "amount": "19.40"])
       default: return (200, ["ok": true])
       }
     }
@@ -71,7 +74,13 @@ struct ApplePayTopUpSheet: View {
             Link(T("Coinbase 隐私政策", "Coinbase Privacy Policy"), destination: URL(string: "https://www.coinbase.com/legal/privacy")!)
           }.font(.footnote)
         case .paying(let u, let ref):
-          if mock { Button(T("（演示）完成 Apple Pay", "(demo) Complete Apple Pay")) { step = .status(ref) }.buttonStyle(.borderedProminent).accessibilityIdentifier("applepay.demoPay") }
+          if mock {
+            Button(T("（演示）完成 Apple Pay", "(demo) Complete Apple Pay")) { step = .status(ref) }.buttonStyle(.borderedProminent).accessibilityIdentifier("applepay.demoPay")
+            #if DEBUG
+            Button(T("（演示）取消付款", "(demo) Cancel payment")) { err = T("已取消，没有付款。", "Canceled. Nothing was paid.") }.buttonStyle(.bordered).accessibilityIdentifier("applepay.demoCancel")
+            Button(T("（演示）付款出错", "(demo) Payment error")) { err = T("银行卡被拒绝。", "Card declined.") }.buttonStyle(.bordered).accessibilityIdentifier("applepay.demoError")
+            #endif
+          }
           else {
             OnrampPayWebView(url: u) { e in
               switch e {
@@ -85,7 +94,7 @@ struct ApplePayTopUpSheet: View {
         case .status(let ref): statusView.task { await poll(ref) }
         }
         if let err { Label(err, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Brand.negative).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("applepay.unavailable") }
-      }.padding(20) }
+      }.frame(maxWidth: .infinity, alignment: .leading).padding(20) }   // t1395 decision 179: full width even when the content is short (paying / arriving)
       .background(Brand.canvas)
       .navigationTitle(T("买 USDC", "Buy USDC")).navigationBarTitleDisplayMode(.inline)
       .toolbar { Button(state.isFinal ? T("完成", "Done") : T("关闭", "Close")) { dismiss() }.accessibilityIdentifier("applepay.close") }

@@ -1381,8 +1381,8 @@ struct OnrampStatusSheet: View {
           Label(T("这笔购买没有成功，钱没有到钱包。请在 Coinbase 里查看订单。", "This purchase did not go through and nothing reached your wallet. Check the order in Coinbase."), systemImage: "xmark.octagon.fill").foregroundStyle(Brand.negative).accessibilityIdentifier("onramp.failed")
         case .wrongDestination:
           Label(T("警告：Coinbase 显示这笔发到了别的地址，不是你的 Kipurse 钱包。请立刻联系我们。", "Warning: Coinbase shows this was sent to a different address, not your Kipurse wallet. Contact us now."), systemImage: "exclamationmark.triangle.fill").foregroundStyle(Brand.negative).accessibilityIdentifier("onramp.wrong")
-        case .inCoinbaseAccount:   // t1384 (decision 175): no top-up path in the app can leave coins in a Coinbase account; if nothing reached the wallet we just say so
-          Label(T("没有在你的 Kipurse 钱包里看到这笔，钱没有入账。", "We did not see this in your Kipurse wallet. Nothing was added."), systemImage: "info.circle.fill").font(.title3.bold()).accessibilityIdentifier("onramp.inCoinbase")
+        case .notSeen:   // t1384 (decision 175): no top-up path in the app can leave coins in a Coinbase account; if nothing reached the wallet we just say so
+          Label(T("没有在你的 Kipurse 钱包里看到这笔，钱没有入账。", "We did not see this in your Kipurse wallet. Nothing was added."), systemImage: "info.circle.fill").font(.title3.bold()).accessibilityIdentifier("onramp.notSeen")
         }
       }.padding(20) }
       .navigationTitle(T("购买进度", "Purchase status")).navigationBarTitleDisplayMode(.inline)
@@ -1397,7 +1397,7 @@ struct OnrampStatusSheet: View {
       #if DEBUG
       if m.demo != nil {
         let a = CommandLine.arguments; let v = a.firstIndex(of: "-kpOnrampState").flatMap { a.indices.contains($0 + 1) ? a[$0 + 1] : nil } ?? "arrived"
-        let j: [String: Any] = v == "coinbase" ? ["ok": true, "state": "not_found", "maybeInCoinbaseAccount": true] : v == "arriving" ? ["ok": true, "state": "arriving", "amount": "4.88"] : ["ok": true, "state": v, "amount": "4.88", "txHash": "0x" + String(repeating: "ab", count: 32)]
+        let j: [String: Any] = v == "notSeen" ? ["ok": true, "state": "not_found", "maybeInCoinbaseAccount": true] : v == "arriving" ? ["ok": true, "state": "arriving", "amount": "4.88"] : ["ok": true, "state": v, "amount": "4.88", "txHash": "0x" + String(repeating: "ab", count: 32)]
         try? await Task.sleep(nanoseconds: 800_000_000); withAnimation { state = OnrampState.parse(200, j, secondsSinceReturn: since) }; return
       }
       #endif

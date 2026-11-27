@@ -23,9 +23,6 @@ public enum Mainnet {
   /// Coinbase app universal link (coinbase.com AASA lists "/send"); without the app it opens the Coinbase website. Coinbase has no
   /// documented way to prefill the address or amount, so the app copies the address first.
   public static let coinbaseSendURL = URL(string: "https://www.coinbase.com/send")!
-  /// Beginner "buy USDC" path (audit #1). No Onramp key is configured yet (handbook: Apple Pay deposits need their own CDP project),
-  /// so this is a plain link to Coinbase's buy page; the user buys there, then sends to the wallet address.
-  public static let coinbaseBuyURL = URL(string: "https://www.coinbase.com/buy/usdc")!
   /// Display only (audit #6): a cap like 10.05 (10 + fee headroom) is shown as "10". Never used for checks.
   public static func whole(_ atomic: Int64) -> String { atomic >= 1_000_000 ? AnswerRules.format(atomic - atomic % 1_000_000) : AnswerRules.format(atomic) }
   public static let maxTermAtomic: Int64 = 1_000_000_000_000   // 1,000,000 USDC, same as the server

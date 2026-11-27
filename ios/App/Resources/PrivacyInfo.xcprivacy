@@ -25,7 +25,7 @@
       <key>NSPrivacyCollectedDataTypePurposes</key><array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
     </dict>
     <!-- 2026-11-22 App Store prep: Device ID = APNs push token + phone signing public key + App Attest key id (sent to the server, linked to the wallet).
-         Email / phone = only when the user buys USDC with Apple Pay (Coinbase Onramp OTP; server keeps them up to 61 days for Coinbase's 60-day verification).
+         Email / phone: not collected since build 113 (Apple Pay 充值 = Coinbase embedded guest checkout; Coinbase checks email/phone on its own page, Kipurse never sees them).
          Customer support = the reason + optional note of "Report a problem / ask for a refund" on a receipt. -->
     <dict>
       <key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypeDeviceID</string>
@@ -33,14 +33,9 @@
       <key>NSPrivacyCollectedDataTypeTracking</key><false/>
       <key>NSPrivacyCollectedDataTypePurposes</key><array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
     </dict>
+    <!-- t1391: labels / notes the user adds to a payment, payee names and the purpose text an AI agent writes = user-entered content stored on the server. -->
     <dict>
-      <key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypeEmailAddress</string>
-      <key>NSPrivacyCollectedDataTypeLinked</key><true/>
-      <key>NSPrivacyCollectedDataTypeTracking</key><false/>
-      <key>NSPrivacyCollectedDataTypePurposes</key><array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
-    </dict>
-    <dict>
-      <key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypePhoneNumber</string>
+      <key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypeOtherUserContent</string>
       <key>NSPrivacyCollectedDataTypeLinked</key><true/>
       <key>NSPrivacyCollectedDataTypeTracking</key><false/>
       <key>NSPrivacyCollectedDataTypePurposes</key><array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>

@@ -24,13 +24,11 @@ test('deposit: too-low balance stays on send path with a secondary one-tap link;
 test('deposit: English page has no Chinese in any state',async()=>{for(const [o,w,on] of [[0n,0n,null],[12_000_000n,1n,null],[400_000n,0n,{session:async()=>({url:'https://pay.coinbase.com/x'})}]]){
   const r=await get(mk(o,w,{onramp:on}),'/deposit?w='+W,'en-US');assert.equal(CJK.test(strip(r.b)),false,strip(r.b).match(/.{20}[\u3400-\u9fff].{20}/)?.[0]);assert.match(r.b,/<html lang=en>/);}
   const r=await get(mk(0n,0n),'/deposit?w='+W+'&lang=en');assert.match(r.b,/Send from the Coinbase app/);assert.match(r.b,/on the Base network only/);});
-test('deposit: onramp off -> no buy button and ?buy=1 is 404; onramp on -> buy is primary and redirects with wallet + redirectUrl',async()=>{
-  assert.equal((await get(mk(0n,0n),'/deposit?w='+W+'&buy=1')).code,404);let seen;
-  const D=mk(0n,0n,{onramp:{session:async a=>{seen=a;return {url:'https://pay.coinbase.com/buy/select-asset?sessionToken=t'};}},base:()=>'https://pay.kipurse.com'});
-  const p=await get(D,'/deposit?w='+W);assert.match(p.b,/用银行卡 \/ Apple Pay 购买/);assert.ok(p.b.indexOf('id=buy')<p.b.indexOf('id=cp'));
-  const r=await get(D,'/deposit?w='+W+'&buy=1&amt=20',undefined,{'cf-connecting-ip':'1.2.3.4'});assert.equal(r.code,302);assert.match(r.hd.location,/^https:\/\/pay\.coinbase\.com\//);
-  assert.equal(seen.address.toLowerCase(),W);assert.equal(seen.amount,20);assert.equal(seen.clientIp,'1.2.3.4');assert.match(seen.redirectUrl,/^https:\/\/pay\.kipurse\.com\/deposit\?w=/);
-  const bad=mk(0n,0n,{onramp:{session:async()=>{throw Error('x');}}});assert.equal((await get(bad,'/deposit?w='+W+'&buy=1')).code,503);});
+test('t1388: deposit page never offers a hosted Coinbase buy (onramp on or off); ?buy=1 is just the normal page',async()=>{
+  let seen=0;const on={onramp:{session:async()=>{seen++;return {url:'https://pay.coinbase.com/buy/select-asset?sessionToken=t'};}},base:()=>'https://pay.kipurse.com'};
+  for(const D of [mk(0n,0n),mk(0n,0n,on)]){const p=await get(D,'/deposit?w='+W);assert.doesNotMatch(p.b,/id=buy/);assert.doesNotMatch(p.b,/用银行卡 \/ Apple Pay 购买|Buy with card/);
+    const r=await get(D,'/deposit?w='+W+'&buy=1&amt=20',undefined,{'cf-connecting-ip':'1.2.3.4'});assert.equal(r.code,200);assert.ok(!r.hd.location);}
+  assert.equal(seen,0);});
 test('deposit: ?check=1 returns both balances as strings; RPC failure -> null, page still renders',async()=>{
   const r=await get(mk(7n,9_000_000n),'/deposit?w='+W+'&check=1');assert.deepEqual(JSON.parse(r.b),{wallet:'9000000',owner:'7'});
   const D=createDeposit({reg,token:USDC,script:()=>'js',usdcOf:async()=>{throw Error('rpc');},qr:async()=>''});

@@ -3,31 +3,16 @@ import XCTest
 
 final class OnrampTests: XCTestCase {
   let ref = "kp-0123456789abcdef01234567"
-  func testConfiguredOpensCoinbasePayWithRef() {
-    let u = "https://pay.coinbase.com/buy/select-asset?sessionToken=T1&defaultNetwork=base&defaultAsset=USDC&partnerUserRef=\(ref)"
-    XCTAssertEqual(OnrampReply.parse(200, ["ok": true, "url": u, "ref": ref]), .open(URL(string: u)!, ref: ref))
-    XCTAssertEqual(OnrampReply.parse(200, ["ok": true, "url": u, "ref": "bad"]), .open(URL(string: u)!, ref: nil))
-  }
-  func testNotConfiguredFallsBackToCoinbaseBuy() {
-    XCTAssertEqual(OnrampReply.parse(200, ["ok": false, "error": "onramp_not_configured", "fallbackUrl": "https://www.coinbase.com/buy/usdc"]), .fallback(OnrampReply.coinbaseBuy))
-    XCTAssertEqual(OnrampReply.parse(nil, nil), .fallback(OnrampReply.coinbaseBuy))
-    XCTAssertEqual(OnrampReply.parse(502, ["ok": false]), .fallback(OnrampReply.coinbaseBuy))
-  }
-  func testRefusesForeignOrTokenlessPages() {
-    XCTAssertEqual(OnrampReply.parse(200, ["ok": true, "url": "https://evil.example/buy?sessionToken=x"]), .fallback(OnrampReply.coinbaseBuy))
-    XCTAssertEqual(OnrampReply.parse(200, ["ok": true, "url": "https://pay.coinbase.com/buy/select-asset"]), .fallback(OnrampReply.coinbaseBuy))
-    XCTAssertEqual(OnrampReply.parse(200, ["ok": false, "fallbackUrl": "https://evil.example"]), .fallback(OnrampReply.coinbaseBuy))
-  }
   func testStatusEveryBranch() {
     XCTAssertEqual(OnrampState.parse(200, ["ok": true, "state": "arrived", "amount": "4.88", "txHash": "0xab"], secondsSinceReturn: 5), .arrived(amount: "4.88", txHash: "0xab"))
     XCTAssertEqual(OnrampState.parse(200, ["ok": true, "state": "arriving", "amount": "4.88"], secondsSinceReturn: 5), .arriving(amount: "4.88"))
     XCTAssertEqual(OnrampState.parse(200, ["ok": true, "state": "failed"], secondsSinceReturn: 5), .failed)
     XCTAssertEqual(OnrampState.parse(200, ["ok": true, "state": "wrong_destination"], secondsSinceReturn: 5), .wrongDestination)
     XCTAssertEqual(OnrampState.parse(200, ["ok": true, "state": "not_found"], secondsSinceReturn: 30), .checking)
-    XCTAssertEqual(OnrampState.parse(200, ["ok": true, "state": "not_found"], secondsSinceReturn: 95), .inCoinbaseAccount)
-    XCTAssertEqual(OnrampState.parse(200, ["ok": true, "state": "not_found", "maybeInCoinbaseAccount": true], secondsSinceReturn: 1), .inCoinbaseAccount)
+    XCTAssertEqual(OnrampState.parse(200, ["ok": true, "state": "not_found"], secondsSinceReturn: 95), .notSeen)
+    XCTAssertEqual(OnrampState.parse(200, ["ok": true, "state": "not_found", "maybeInCoinbaseAccount": true], secondsSinceReturn: 1), .notSeen)
     XCTAssertEqual(OnrampState.parse(500, nil, secondsSinceReturn: 999), .checking, "server down never claims anything")
-    XCTAssertTrue(OnrampState.arrived(amount: nil, txHash: nil).isFinal); XCTAssertFalse(OnrampState.inCoinbaseAccount.isFinal)
+    XCTAssertTrue(OnrampState.arrived(amount: nil, txHash: nil).isFinal); XCTAssertFalse(OnrampState.notSeen.isFinal)
   }
   func testApplePayHelpers() {
     XCTAssertEqual(ApplePayOnramp.validPhone("(415) 555-2671"), "+14155552671"); XCTAssertEqual(ApplePayOnramp.validPhone("+1 415 555 2671"), "+14155552671")

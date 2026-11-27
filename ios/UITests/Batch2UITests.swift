@@ -139,6 +139,19 @@ final class Batch2UITests: XCTestCase {
     let d = app.buttons["home.deposit"].firstMatch; XCTAssertTrue(d.waitForExistence(timeout: 10)); d.tap()
     XCTAssertTrue(app.descendants(matching: .any)["deposit.how"].firstMatch.waitForExistence(timeout: 8))
   }
+  /// t1388 (decision 175, independent review): the deposit page has ONE Apple Pay entry and NO Coinbase "buy" button of any kind (nothing that opens coinbase.com/buy or a
+  /// hosted page where USDC could stay in a Coinbase account). Restores the guard that went away with testBuyUSDCOnrampAndFallback.
+  func testDepositHasNoCoinbaseBuyButton() {
+    for lang in ["zh", "en"] {
+      app = XCUIApplication(); app.launchArguments = ["-demo", "main", "-tab", "home", "-kp.lang", lang]; app.launch()
+      let d = app.buttons["home.deposit"].firstMatch; XCTAssertTrue(d.waitForExistence(timeout: 10), lang); d.tap()
+      XCTAssertTrue(app.descendants(matching: .any)["deposit.how"].firstMatch.waitForExistence(timeout: 8), lang)
+      XCTAssertEqual(app.buttons.matching(identifier: "deposit.applepay").count, 1, "exactly one Apple Pay 充值 entry")
+      for id in ["deposit.buy", "deposit.coinbaseBuy", "deposit.buyCoinbase", "deposit.card"] { XCTAssertFalse(app.descendants(matching: .any)[id].exists, "no \(id) on the deposit page (\(lang))") }
+      XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label CONTAINS[c] 'coinbase.com/buy' OR label CONTAINS[c] 'Buy with card' OR label CONTAINS '银行卡购买'")).firstMatch.exists)
+      app.terminate()
+    }
+  }
   /// t660: opening an approval when Face ID approvals aren't on shows a plain explanation and the fix, not a bare error.
   func testApprovalWithoutFaceIDShowsFix() {
     app = XCUIApplication(); app.launchArguments = ["-demo", "main", "-tab", "life", "-kp.lang", "zh", "-kpSkipFaceID"]; app.launch()   // decision 110: 待你批准 on AI 生活

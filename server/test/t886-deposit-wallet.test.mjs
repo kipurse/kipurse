@@ -15,4 +15,4 @@ test('t886: amount param pre-selects; capped at balance; recipient stays the reg
 test('t886: wallet-only zero balance -> own address, no buy / exchange; default page unchanged',async()=>{
   const r=await get(mk(0n,0n),'/deposit?w='+W+'&mode=tap&amount=5000000');assert.match(r.b,/你的 Coinbase 钱包里没有 USDC/);assert.match(r.b,/<svg>qr<\/svg>/);assert.match(r.b,/id=cp/);assert.doesNotMatch(r.b,/id=go/);noEx(r.b);
   const e=await get(mk(0n,0n),'/deposit?w='+W+'&mode=tap','en-US');assert.match(e.b,/Your Coinbase Wallet has no USDC/);noEx(e.b);
-  assert.match((await get(mk(0n,0n),'/deposit?w='+W)).b,/id=buy/);});
+  assert.doesNotMatch((await get(mk(0n,0n),'/deposit?w='+W)).b,/id=buy/,'t1388: no hosted buy entry on the default page');});

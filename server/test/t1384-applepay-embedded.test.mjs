@@ -26,6 +26,15 @@ test('embedded order: off by default, bad amount, bad wallet, never a pay link f
   r=[403,{errorType:'guest_permission_denied',errorMessage:'embedded mode not enabled'}];const [st,e]=await a.orderEmbedded(W,{amount:20});assert.equal(st,400);assert.equal(e.error,'coinbase_guest_permission_denied');});
 test('launcher: /phone/onramp/applepay/embedded needs a phone session and the Coinbase Verified gate, passes only the session wallet',()=>{
   const s=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../mainnet/mainnet-owner-launch.mjs'),'utf8');
-  assert.match(s,/p==='\/verify\/start'\|\|p==='\/order'\|\|p==='\/embedded'\)\{const g=await PGATE\(R\.owner/);
+  assert.match(s,/if\(p==='\/embedded'\)\{const g=await PGATE\(R\.owner/);
   assert.match(s,/p==='\/embedded'\)\{const \[st,o\]=await APAY\.orderEmbedded\(w,\{amount:b\?\.amount,clientIp:ip\}\)/);
   assert.match(s,/const w=R\.wallet;/);});
+
+test('t1388: old guest-checkout routes and the hosted session are closed: 503 "no money moved", never a call into the Apple Pay / Onramp code',()=>{
+  const s=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../mainnet/mainnet-owner-launch.mjs'),'utf8');
+  const l=s.split('\n').find(x=>x.includes("p==='/verify/start'||p==='/verify/submit'||p==='/order'"));assert.ok(l);
+  assert.match(l,/return j\(503,\{ok:false,error:'applepay_unavailable',noMoneyMoved:true/);
+  assert.ok(!/APAY\.(verifyStart|verifySubmit|order)\(/.test(s),'old guest-checkout handlers are not reachable');
+  assert.ok(!/ONRAMP\.session\(/.test(s),'hosted session is not reachable');
+  const d=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../src/v5/deposit.mjs'),'utf8');assert.ok(!/onramp\.session\(/.test(d)&&!/buy=1/.test(d.replace(/\/\/.*$/mg,'')),'deposit page has no hosted buy');
+  const o=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../src/v5/onramp.mjs'),'utf8');assert.ok(!/defaultPaymentMethod|applePay===true/.test(o),'t1368 hosted Apple Pay parameter is gone');});
