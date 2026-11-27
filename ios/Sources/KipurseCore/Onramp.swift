@@ -46,6 +46,8 @@ public enum OnrampState: Equatable {
   public var isFinal: Bool { switch self { case .arrived, .failed, .wrongDestination: return true; default: return false } }
 }
 
+/// RETIRED in build 113 (t1368, decision 172): nothing in the app uses these helpers any more. "[zh]" opens Coinbase's hosted buy page; the app never
+/// collects an email or phone number. Kept only so the older tests keep running; do not wire them back into a screen.
 /// Apple Pay direct (Coinbase Headless Onramp, guest checkout): Coinbase buys and sends straight to this wallet on Base.
 public enum ApplePayOnramp {
   public static func validPhone(_ p: String) -> String? {   // US cell in E.164 (+1XXXXXXXXXX); accepts "(415) 555-2671"

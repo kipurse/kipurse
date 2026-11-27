@@ -10,7 +10,8 @@ const ADDR=/^0x[0-9a-fA-F]{40}$/,REF=/^kp-[0-9a-f]{24}$/;const lc=s=>String(s??'
 export const mask=a=>ADDR.test(String(a??''))?a.slice(0,6)+'…'+a.slice(-4):'?';
 export function onrampStatus(env=process.env){const f=env.KIPURSE_ONRAMP_KEY_FILE;const on=env.KIPURSE_ONRAMP_ENABLED==='1';
   return {enabled:on&&!!f&&existsSync(f),flag:on,keyFile:!!f&&existsSync(f)};}
-export function buyUrl(token,{amount,redirectUrl,ref,experience}={}){const q=new URLSearchParams({sessionToken:token,defaultNetwork:'base',defaultAsset:'USDC',fiatCurrency:'USD'});
+export function buyUrl(token,{amount,redirectUrl,ref,experience,applePay}={}){const q=new URLSearchParams({sessionToken:token,defaultNetwork:'base',defaultAsset:'USDC',fiatCurrency:'USD'});
+  if(applePay===true&&experience!=='send')q.set('defaultPaymentMethod','APPLE_PAY');// t1368: "Apple Pay 充值" = Coinbase-hosted buy page with Apple Pay preselected (Coinbase may still offer other methods)
   if(experience==='send'||experience==='buy')q.set('defaultExperience',experience);// t864: 'send' = transfer from the user's own Coinbase balance
   if(ref&&REF.test(ref))q.set('partnerUserRef',ref);
   const a=Number(amount);if(Number.isFinite(a)&&a>0&&a<=10000)q.set('presetFiatAmount',String(Math.round(a*100)/100));
@@ -36,7 +37,7 @@ export function createOnramp({env=process.env,fetchFn=globalThis.fetch,jwt,kv,ba
     const r=await fetchFn('https://'+ONRAMP_HOST+path,{method,headers:{authorization:'Bearer '+token,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});return [r,await r.json().catch(()=>({}))];};
   const K=(w,ref)=>`onramp:${lc(w)}:${ref}`;const bal=async w=>{try{return balanceOf?String(await balanceOf(w)):null;}catch{return null;}};
   return {status:()=>onrampStatus(env),
-    async session(wallet,{amount,redirectUrl,clientIp,experience}={}){
+    async session(wallet,{amount,redirectUrl,clientIp,experience,applePay}={}){
       const st=onrampStatus(env);if(!st.enabled)return [200,fallback('onramp_not_configured')];
       if(!ADDR.test(String(wallet??'')))return [400,{ok:false,error:'no_wallet'}];
       const body={addresses:[{address:wallet,blockchains:['base']}],assets:['USDC']};if(clientIp&&/^[0-9a-fA-F:.]{3,45}$/.test(clientIp))body.clientIp=clientIp;
@@ -44,7 +45,7 @@ export function createOnramp({env=process.env,fetchFn=globalThis.fetch,jwt,kv,ba
       if(!r.ok||typeof j?.token!=='string'||!j.token){log('onramp_session',{wallet:mask(wallet),ok:false,status:r.status});return [502,{ok:false,error:'onramp_rejected',status:r.status,fallbackUrl:CB_BUY}];}
       const ref='kp-'+randomBytes(12).toString('hex');kv?.put(K(wallet,ref),{created:now(),balBefore:await bal(wallet)},7*86400e3);
       log('onramp_session',{wallet:mask(wallet),ref,ok:true});
-      return [200,{ok:true,configured:true,url:buyUrl(j.token,{amount,redirectUrl,ref,experience}),ref,wallet,asset:'USDC',network:'base',expiresInSec:300}];},
+      return [200,{ok:true,configured:true,url:buyUrl(j.token,{amount,redirectUrl,ref,experience,applePay}),ref,wallet,asset:'USDC',network:'base',expiresInSec:300}];},
     async check(wallet,ref){
       if(!REF.test(String(ref??'')))return [400,{ok:false,error:'bad_ref'}];const rec=kv?.get(K(wallet,ref));if(!rec)return [404,{ok:false,error:'unknown_ref'}];
       if(!onrampStatus(env).enabled)return [200,{ok:true,ref,...classify({wallet,balBefore:rec.balBefore,balNow:await bal(wallet),ageMs:now()-rec.created})}];

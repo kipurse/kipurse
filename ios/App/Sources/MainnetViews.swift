@@ -212,12 +212,12 @@ struct DepositView: View {
         WarnBox(text: T("充值地址和这台手机登记的钱包不一致，为了安全已停止显示。请联系 Kipurse。", "The deposit address doesn't match the wallet registered on this phone, so it's hidden for safety. Please contact Kipurse."), tone: Brand.negative, icon: "exclamationmark.octagon.fill").accessibilityIdentifier("deposit.mismatch")
       } else if let w = s.wallet {
         StrayNotice(wallet: w)
-        // t932: two ways in ONE place: Apple Pay [zh] (Coinbase Onramp, needs Coinbase Verified, [zh] until approved) next to Coinbase [zh].
+        // t932: two ways in ONE place: Apple Pay [zh]. t1368 (decision 172): Apple Pay [zh] opens Coinbase's hosted buy page in the in-app browser (no email / phone collected here).
         Button { Haptics.tap(); applePay = true } label: {
           HStack { Label(T("Apple Pay 充值", "Add money with Apple Pay"), systemImage: "applelogo").font(.headline); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary) }
             .frame(maxWidth: .infinity, minHeight: 50)
         }.buttonStyle(.bordered).tint(.primary).accessibilityIdentifier("deposit.applepay")
-        .sheet(isPresented: $applePay) { ApplePayBuySheet().environmentObject(m) }
+        .sheet(isPresented: $applePay) { ApplePayHostedSheet().environmentObject(m) }
         CoinbaseDepositView(s: s)
         Button { Haptics.tap(); withAnimation { showOther.toggle() } } label: {
           HStack { Label(T("用钱包地址从 Coinbase 钱包转入", "Use the wallet address (from your Coinbase Wallet)"), systemImage: "arrow.left.arrow.right.circle").font(.subheadline.weight(.semibold)); Spacer(); Image(systemName: showOther ? "chevron.up" : "chevron.down") }

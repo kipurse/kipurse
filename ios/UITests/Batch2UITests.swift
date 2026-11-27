@@ -57,43 +57,42 @@ final class Batch2UITests: XCTestCase {
       let ap = app.buttons["deposit.applepay"].firstMatch; XCTAssertTrue(ap.waitForExistence(timeout: 8), lang); ap.tap()
       XCTAssertTrue(app.staticTexts["applepay.needsVerify"].waitForExistence(timeout: 8), lang)
       XCTAssertTrue(app.staticTexts["cbv.title"].exists || app.otherElements["cbv.title"].exists || app.staticTexts["cbv.progress"].exists, "4-step guide shown")
-      XCTAssertFalse(app.buttons["applepay.agree"].exists, "cannot reach the purchase step unverified")
-      for _ in 0..<3 { let r = app.buttons["cbv.recheck"].firstMatch; if r.waitForExistence(timeout: 3) { if !r.isHittable { app.swipeUp() }; r.tap() }; if app.buttons["applepay.agree"].waitForExistence(timeout: 3) { break } }
-      XCTAssertTrue(app.buttons["applepay.agree"].waitForExistence(timeout: 8), "verified -> continues to Coinbase terms (\(lang))")
+      XCTAssertFalse(app.buttons["applepay.continue"].exists, "cannot reach the Coinbase page unverified")
+      for _ in 0..<3 { let r = app.buttons["cbv.recheck"].firstMatch; if r.waitForExistence(timeout: 3) { if !r.isHittable { app.swipeUp() }; r.tap() }; if app.buttons["applepay.continue"].waitForExistence(timeout: 3) { break } }
+      XCTAssertTrue(app.buttons["applepay.continue"].waitForExistence(timeout: 8), "verified -> the explaining page with Continue (\(lang))")
       app.terminate()
     }
   }
-  /// PRIMARY: Apple Pay direct (guest checkout). Terms -> phone/email codes -> amount -> pay -> server says arrived. Never says arrived before status.
-  func testApplePayDirectFlow() throws {
+  /// t1368 (decision 172): Apple Pay [zh] = explaining page -> Continue -> Coinbase's hosted buy page (USDC, Base, Apple Pay preselected). No email / phone screens at all.
+  func testApplePayOpensCoinbaseHostedPage() throws {
     for lang in ["zh", "en"] {
       app = XCUIApplication(); app.launchArguments = ["-demo", "main", "-tab", "home", "-kp.lang", lang, "-kpApplePayMock"]; app.launch()
       let d = app.buttons["home.deposit"].firstMatch; XCTAssertTrue(d.waitForExistence(timeout: 10), lang); d.tap()
       let ap = app.buttons["deposit.applepay"].firstMatch; XCTAssertTrue(ap.waitForExistence(timeout: 8), lang); ap.tap()
-      let agree = app.buttons["applepay.agree"].firstMatch; XCTAssertTrue(agree.waitForExistence(timeout: 8), lang); agree.tap()
-      for (id, val) in [("phone", "4155552671"), ("email", "a@b.co")] {
-        let f = app.textFields["applepay.\(id)"].firstMatch; XCTAssertTrue(f.waitForExistence(timeout: 5), id); f.tap(); f.typeText(val)
-        app.buttons["applepay.\(id).send"].firstMatch.tap()
-        let c = app.textFields["applepay.\(id).code"].firstMatch; XCTAssertTrue(c.waitForExistence(timeout: 5), id); c.tap(); c.typeText("123456")
-        app.buttons["applepay.\(id).submit"].firstMatch.tap()
-        XCTAssertTrue(app.images["applepay.\(id).ok"].firstMatch.waitForExistence(timeout: 5) || app.descendants(matching: .any)["applepay.\(id).ok"].firstMatch.exists, id)
-      }
-      let next = app.buttons["applepay.next"].firstMatch; XCTAssertTrue(next.waitForExistence(timeout: 5), lang); next.tap()
-      let o = app.buttons["applepay.order"].firstMatch; XCTAssertTrue(o.waitForExistence(timeout: 5), lang); o.tap()
-      let pay = app.buttons["applepay.demoPay"].firstMatch; XCTAssertTrue(pay.waitForExistence(timeout: 8), lang)
-      XCTAssertFalse(app.descendants(matching: .any)["applepay.arrived"].exists, "no arrived before paying")
-      pay.tap()
-      let arr = app.descendants(matching: .any)["applepay.arrived"].firstMatch; XCTAssertTrue(arr.waitForExistence(timeout: 10), lang)
-      XCTAssertTrue(arr.label.contains("19.40"), arr.label)
+      let go = app.buttons["applepay.continue"].firstMatch; XCTAssertTrue(go.waitForExistence(timeout: 8), lang)
+      XCTAssertTrue(app.staticTexts["applepay.intro"].exists, "explains the next step before leaving (0A#10.6)")
+      for id in ["applepay.phone", "applepay.email", "applepay.phone.code", "applepay.email.code"] { XCTAssertFalse(app.descendants(matching: .any)[id].exists, "no \(id) control") }
+      XCTAssertEqual(app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH 'applepay'")).count, 0, "no email / phone / code fields in the Apple Pay path")
+      XCTAssertFalse(app.buttons["applepay.agree"].exists); XCTAssertFalse(app.buttons["applepay.order"].exists)
+      XCTAssertFalse(app.descendants(matching: .any)["debug.launch"].exists, "nothing opens until Continue")
+      if !go.isHittable { app.swipeUp() }
+      go.tap()
+      let dl = app.descendants(matching: .any)["debug.launch"].firstMatch; XCTAssertTrue(dl.waitForExistence(timeout: 8), lang)
+      for want in ["pay.coinbase.com", "defaultPaymentMethod=APPLE_PAY", "defaultAsset=USDC", "defaultNetwork=base"] { XCTAssertTrue(dl.label.contains(want), "\(want) in \(dl.label)") }
       app.terminate()
     }
   }
-  /// t932: Onramp not approved -> honest [zh] state, no purchase step.
-  func testApplePayApplyingState() throws {
-    app = XCUIApplication(); app.launchArguments = ["-demo", "main", "-tab", "home", "-kp.lang", "zh", "-kpApplePayMock", "-kpApplePayOff"]; app.launch()
-    let d = app.buttons["home.deposit"].firstMatch; XCTAssertTrue(d.waitForExistence(timeout: 10)); d.tap()
-    let ap = app.buttons["deposit.applepay"].firstMatch; XCTAssertTrue(ap.waitForExistence(timeout: 8)); XCTAssertEqual(app.buttons.matching(identifier: "deposit.applepay").count, 1); ap.tap()
-    let u = app.descendants(matching: .any)["applepay.unavailable"].firstMatch; XCTAssertTrue(u.waitForExistence(timeout: 8)); XCTAssertTrue(u.label.contains("申请中"), u.label)
-    XCTAssertFalse(app.buttons["applepay.agree"].exists); XCTAssertFalse(app.buttons["applepay.order"].exists)
+  /// Coinbase's session not available -> honest "can't open" message, nothing opens, still no purchase step.
+  func testApplePayUnavailableState() throws {
+    for lang in ["zh", "en"] {
+      app = XCUIApplication(); app.launchArguments = ["-demo", "main", "-tab", "home", "-kp.lang", lang, "-kpApplePayMock", "-kpApplePayOff"]; app.launch()
+      let d = app.buttons["home.deposit"].firstMatch; XCTAssertTrue(d.waitForExistence(timeout: 10)); d.tap()
+      let ap = app.buttons["deposit.applepay"].firstMatch; XCTAssertTrue(ap.waitForExistence(timeout: 8)); XCTAssertEqual(app.buttons.matching(identifier: "deposit.applepay").count, 1); ap.tap()
+      let go = app.buttons["applepay.continue"].firstMatch; XCTAssertTrue(go.waitForExistence(timeout: 8)); if !go.isHittable { app.swipeUp() }; go.tap()
+      let u = app.descendants(matching: .any)["applepay.unavailable"].firstMatch; XCTAssertTrue(u.waitForExistence(timeout: 8)); XCTAssertTrue(u.label.contains(lang == "zh" ? "没法打开" : "can't open"), u.label)
+      XCTAssertFalse(app.descendants(matching: .any)["debug.launch"].exists, "never opens a page whose destination we did not set")
+      app.terminate()
+    }
   }
   /// ONE LIMIT (t592): home shows ONE AI payment limit with the plain rule; no per-category allowance card; spending shows auto categories.
   func testOneLimitAndAutoCategories() {
