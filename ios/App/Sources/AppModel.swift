@@ -139,6 +139,7 @@ final class AppModel: ObservableObject {
   init() {
     api = OwnerAPI(session: SessionVault.load())
     NotificationCenter.default.addObserver(forName: AssistantHooks.decision, object: nil, queue: .main) { [weak self] n in MainActor.assumeIsolated { self?.assistantDecision(n) } }
+    NotificationCenter.default.addObserver(forName: PushBridge.serverNudge, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { guard let self else { return }; self.nudge() } }   // t1407 decision 192: a server push = refresh now
     NotificationCenter.default.addObserver(forName: AssistantHooks.siriUsed, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { Task { await self?.refresh() } } }   // t1161 (decision 78)
     Awareness.registerCategories(); NotificationRouter.shared.model = self; UNUserNotificationCenter.current().delegate = NotificationRouter.shared
     if LaunchFlags.has("-kpKeyDiag") { AppModel.keyDiag(); exit(0) }   // t1275 (#6): Debug only   // read-only: public fingerprints only, then quit (no wipe)
@@ -779,9 +780,30 @@ final class AppModel: ObservableObject {
     phoneUnbound = true; mainNeedsSignIn = false; mainError = nil
     if !Operator.wallet.isEmpty { Unbound.remember(wallet: Operator.wallet, path: Operator.tenantPath) }
   }
+  /// t1407 (decision 192): 5 s while something waits for the owner or for a minute after a push, otherwise 30 s (was always 5 s).
+  private var fastUntil: Date?
+  private var lastNudge: Date?
   func startPolling() {
     poll?.cancel()
-    poll = Task { while !Task.isCancelled { await refresh(); try? await Task.sleep(nanoseconds: 5_000_000_000) } }
+    poll = Task { while !Task.isCancelled { await refresh(); let secs = PollPolicy.interval(pending: pendingCount(), now: Date(), fastUntil: fastUntil)
+      // t1408c (review): a push no longer cancels a refresh mid-request; it only ends this wait early (checked once a second)
+      wakePoll = false; var waited = 0.0
+      while waited < secs, !wakePoll, !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_000_000_000); waited += 1 } } }
+  }
+  private var wakePoll = false
+  /// Same number the pending badge shows (approvals, connect / allowance requests, 10-minute holds).
+  private func pendingCount() -> Int {
+    guard let s = state else { return 0 }
+    return PendingBadge.count(approvals: s.approvals.count, allowanceRequests: AllowanceStore.shared.approvals.count, connectRequests: s.liveConnectRequests().count,
+                              holds: HoldsStore.shared.holds.count, isMainnet: s.isMainnet, active: s.active)
+  }
+  /// A server push (alert or silent `sync`) arrived: refresh now and stay fast for a minute. Only while the
+  /// app is open and unlocked; at most one immediate refresh every 2 s.
+  func nudge() {
+    guard demo == nil, !locked, UIApplication.shared.applicationState == .active else { return }
+    let now = Date(); guard PollPolicy.shouldNudge(last: lastNudge, now: now) else { return }
+    lastNudge = now; fastUntil = now.addingTimeInterval(PollPolicy.fastWindow)
+    if poll == nil || poll?.isCancelled == true { startPolling() } else { wakePoll = true }   // t1408c: wake the waiting loop instead of cancelling a refresh in flight
   }
   private func notifyNew(_ list: [Approval]) {
     let fresh = ApprovalDiff.newOnes(previous: seenApprovals, current: list)

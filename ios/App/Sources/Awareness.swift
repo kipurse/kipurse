@@ -28,14 +28,15 @@ enum Awareness {
   }
   static func notifyPayment(_ t: Tx) {
     let c = UNMutableNotificationContent()
-    c.title = T("\(t.agent) 付了 \(money(t.amount))", "\(t.agent) paid \(money(t.amount))")
-    c.body = T("付给 \(t.merchantName)。点开看收据。", "To \(t.merchantName). Tap for the receipt.")
+    // t1406 (decision 191 item 2): lock-screen privacy - no agent, amount or payee in the notification; the receipt shows them
+    c.title = T("AI 付了一笔款", "An AI made a payment")
+    c.body = T("点开查看金额、收款方和收据。", "Tap to see the amount, payee and receipt.")
     c.sound = .default; c.categoryIdentifier = paymentCategory; c.threadIdentifier = "payments"; c.userInfo = ["tx": t.id]
     if #available(iOS 15.0, *) { c.interruptionLevel = .active; c.relevanceScore = 0.6 }
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "pay:" + t.id, content: c, trigger: nil))
   }
   static func notifyApproval(_ a: Approval) {
-    let c = UNMutableNotificationContent(); c.title = "Kipurse · " + a.titleZh; c.body = a.bodyZh; c.sound = .default
+    let c = UNMutableNotificationContent(); c.title = "Kipurse · " + T("有一笔请求等你批准", "A request needs your approval"); c.body = T("打开启付查看详情，再用 Face ID 批准。", "Open Kipurse to see the details, then approve with Face ID."); c.sound = .default   // t1406: no details on the lock screen
     c.categoryIdentifier = approvalCategory; c.userInfo = ["approval": a.id]
     if #available(iOS 15.0, *) { c.interruptionLevel = .timeSensitive }
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: a.id, content: c, trigger: nil))

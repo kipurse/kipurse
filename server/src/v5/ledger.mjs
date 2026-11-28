@@ -33,11 +33,15 @@ export function withBalances(rows,current){const bal={wallet:BigInt(current.wall
   for(let i=out.length-1;i>=0;i--){const r=out[i];if(!(r.account in bal)){r.balance=null;continue;}r.balance=bal[r.account].toString();bal[r.account]-=BigInt(r.delta);}
   return {rows:out,opening:{wallet:bal.wallet.toString(),vault:bal.vault.toString()}};}
 /** Incremental scanner. pub: viem public client. Adapts the log range to what the RPC allows. */
-export function createLedger({pub,token,wallet,vault,paymasters,names,owner=null,ownerPaymasters=[],feeTo=null/* t1138 (decision 70): was dropped, so t1129 fee rows never reached the app */,fromBlock,file,minIntervalMs=30000,now=()=>Date.now()}){
+export function createLedger({pub,token,wallet,vault,paymasters,names,owner=null,ownerPaymasters=[],feeTo=null/* t1138 (decision 70): was dropped, so t1129 fee rows never reached the app */,fromBlock,file,minIntervalMs=30000,now=()=>Date.now(),index=null/* t1405 (decision 190): shared createTransferIndex; null = legacy per-wallet scan */}){
   let cache={next:Number(fromBlock),transfers:[]};try{const j=JSON.parse(fs.readFileSync(file,'utf8'));if(j.wallet===lc(wallet)&&j.from===Number(fromBlock)&&(j.owner??null)===(owner?lc(owner):null))cache=j;}catch{}
   cache.transfers=(cache.transfers??[]).map(x=>({...x,value:BigInt(x.value)}));let last=0,busy=null,span=2000n;const tcache=new Map();
   const save=()=>{try{fs.writeFileSync(file+'.tmp',JSON.stringify({...cache,wallet:lc(wallet),owner:owner?lc(owner):null,from:Number(fromBlock),transfers:cache.transfers.map(x=>({...x,value:x.value.toString()}))}));fs.renameSync(file+'.tmp',file);}catch{}};
-  async function scan(){const head=Number(await pub.getBlockNumber());const A=[getAddress(wallet),getAddress(vault),...(owner?[getAddress(owner)]:[])];
+  const IA=[wallet,vault,owner].filter(Boolean);
+  if(index){cache={next:index.scannedTo(IA)+1,transfers:index.transfersFor(IA,fromBlock)};}/* t1405: rows show right after a restart, before any scan */
+  async function scanIndexed(){const fresh=index.track(IA,fromBlock)>0||index.scannedTo(IA)<Number(fromBlock);await index.refresh({force:fresh});
+    cache={next:index.scannedTo(IA)+1,transfers:index.transfersFor(IA,fromBlock)};}
+  async function scan(){if(index)return scanIndexed();const head=Number(await pub.getBlockNumber());const A=[getAddress(wallet),getAddress(vault),...(owner?[getAddress(owner)]:[])];
     while(cache.next<=head){const to=Math.min(head,cache.next+Number(span)-1);let logs=[];
       try{for(const side of ['from','to'])logs.push(...await pub.getLogs({address:token,event:T,args:{[side]:A},fromBlock:BigInt(cache.next),toBlock:BigInt(to)}));}
       catch(e){if(span>50n){span/=2n;continue;}throw e;}
@@ -51,5 +55,5 @@ export function createLedger({pub,token,wallet,vault,paymasters,names,owner=null
   /** Rows newest first, with balances; current = {wallet,vault} atomic balances right now. */
   function view(current,{limit=200}={}){const {rows,opening}=withBalances(classify(cache.transfers,{wallet,vault,paymasters,names,owner,ownerPaymasters,feeTo}),current);return {rows:rows.reverse().slice(0,limit),opening,fromBlock:Number(fromBlock),scannedTo:cache.next-1};}
   // delete-everything: drop the local cache (it only mirrors public on-chain transfers and is rebuilt from the chain on demand).
-  function forget(){cache={next:Number(fromBlock),transfers:[]};try{fs.rmSync(file,{force:true});fs.rmSync(file+'.tmp',{force:true});}catch{}}
+  function forget(){cache={next:Number(fromBlock),transfers:[]};if(index){try{index.forget(IA);}catch{}}if(file){try{fs.rmSync(file,{force:true});fs.rmSync(file+'.tmp',{force:true});}catch{}}}
   return {refresh,view,forget};}

@@ -34,7 +34,7 @@ export function createOnramp({env=process.env,fetchFn=globalThis.fetch,jwt,kv,ba
       if(!onrampStatus(env).enabled)return [200,{ok:true,ref,...classify({wallet,balBefore:rec.balBefore,balNow:await bal(wallet),ageMs:now()-rec.created})}];
       let txs=[];try{const [r,j]=await cb('GET',`/onramp/v1/buy/user/${ref}/transactions?page_size=5`);if(r.ok)txs=Array.isArray(j?.transactions)?j.transactions:[];}catch{}
       const out=classify({wallet,txs,balBefore:rec.balBefore,balNow:await bal(wallet),ageMs:now()-rec.created});
-      log('onramp_status',{wallet:mask(wallet),ref,state:out.state});return [200,{ok:true,ref,...out}];}};}
+      log('onramp_status',{ref,/* t1406 (decision 191 item 4): no wallet in logs */state:out.state});return [200,{ok:true,ref,...out}];}};}
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // APPLE PAY DIRECT (Headless Onramp, v2 Onramp Order API). PRIMARY path (owner 2026-10-27 t566): guest checkout, no Coinbase
@@ -59,7 +59,7 @@ export function createApplePay({env=process.env,fetchFn=globalThis.fetch,jwt,kv,
   /** used by orderEmbedded(): place the Coinbase order; never accept a destination other than this wallet. */
   const place=async(wallet,ref,body,m)=>{
       const [st,j]=await call('POST','/platform/v2/onramp/orders',body);const o=j?.order??{};
-      log('onramp_applepay_order',{wallet:mask(wallet),ref,status:st,mode:m,orderStatus:o.status??null});
+      log('onramp_applepay_order',{ref,/* t1406 (decision 191 item 4): no wallet in logs */status:st,mode:m,orderStatus:o.status??null});
       if(st>=300||!o.orderId||!j?.paymentLink?.url)return [st>=500?502:400,cbErr(st,j)];
       if(lc(o.destinationAddress)!==lc(wallet))return [502,{ok:false,error:'wrong_destination'}];   // never show a pay button for another address
       let url;try{const u=new URL(j.paymentLink.url);if(u.protocol!=='https:'||!/(^|\.)coinbase\.com$/.test(u.hostname))throw 0;if(m==='sandbox')u.searchParams.set('useApplePaySandbox','true');url=u.toString();}catch{return [502,{ok:false,error:'bad_payment_link'}];}
@@ -80,7 +80,7 @@ export function createApplePay({env=process.env,fetchFn=globalThis.fetch,jwt,kv,
     async status(wallet,ref){if(!/^(sandbox-)?kp-[0-9a-f]{24}$/.test(String(ref??'')))return [400,{ok:false,error:'bad_ref'}];const rec=kv?.get(OK(wallet,ref));if(!rec)return [404,{ok:false,error:'unknown_ref'}];
       if(mode()==='off')return [200,{ok:true,ref,state:'unknown'}];
       const [st,j]=await call('GET',`/platform/v2/onramp/orders/${encodeURIComponent(rec.orderId)}`);if(st>=300)return [200,{ok:true,ref,state:'unknown'}];
-      const out=orderState({...(j?.order??j??{}),__wallet:wallet});log('onramp_applepay_status',{wallet:mask(wallet),ref,state:out.state});return [200,{ok:true,ref,...out}];}};}
+      const out=orderState({...(j?.order??j??{}),__wallet:wallet});log('onramp_applepay_status',{ref,/* t1406 (decision 191 item 4): no wallet in logs */state:out.state});return [200,{ok:true,ref,...out}];}};}
 /** t1401 S1 (was t864): per-wallet limiter for Apple Pay embedded orders (10 / 10 min). Destination is always the tenant wallet. */
 export function sessionLimiter({max=10,windowMs=10*60e3,now=()=>Date.now()}={}){const m=new Map();
   return (w)=>{const k=String(w??'').toLowerCase(),t=now(),a=(m.get(k)??[]).filter(x=>t-x<windowMs);if(a.length>=max){m.set(k,a);return false;}a.push(t);m.set(k,a);if(m.size>1000)m.clear();return true;};}

@@ -37,7 +37,7 @@ export function createMcpPool({create,maxIdle=4}){const idle=new Map();let made=
     async release(agentId,s){try{await s.close();}catch{return;}const q=idle.get(agentId)??[];if(q.length<maxIdle){q.push(s);idle.set(agentId,q);}},
     stats:()=>({made,reused,idle:[...idle.values()].reduce((a,l)=>a+l.length,0)}),clear:()=>idle.clear()};}
 /** The public request handler. deps: reg, index, kv, obs, tenants (createTenantCache), legacy(), env, verifyP256, onboardNew, rl:{ip,tenant}. */
-export function createAgentRouter({reg,index,kv,obs,tenants,legacy=()=>null,env={},verifyP256,onboardNew,signin,deposit=null,deployV53=null,deployV54=null,migrateV54=null,signV55=null,rl,sanctions=null}){
+export function createAgentRouter({reg,index,kv,obs,tenants,legacy=()=>null,env={},verifyP256,onboardNew,signin,deposit=null,deployV53=null,deployV54=null,migrateV54=null,signV55=null,rl,sanctions=null,onWrite=null/* t1407 decision 192: (wallet,method,path,status) after a tenant request finishes */}){
   /* t1268: live + bundled sanctions list dates for the local monitor. Dates and counts only (no addresses). */
   let SAN=null;const sanctionsInfo=sanctions??(()=>{try{const i=(SAN??=createSanctions({pub:null,oracle:null})).info();return {snapshotDate:i.snapshotDate??null,count:i.count??null,liveDate:i.liveDate??null,liveFetchedAt:i.liveFetchedAt??null,liveCount:i.liveCount??null};}catch{return null;}});
   const j=(res,c,o,h={})=>{res.writeHead(c,{'content-type':'application/json','cache-control':'no-store',...h});res.end(JSON.stringify(o));};
@@ -94,5 +94,8 @@ export function createAgentRouter({reg,index,kv,obs,tenants,legacy=()=>null,env=
           if(c){C[cid]={...c,adoptedFrom:true};try{t.saveState?.();}catch{}try{t.reindex();}catch{}obs?.log?.('oauth_client_adopted',{});}}else obs?.log?.('oauth_client_adopt_refused',{reason:'other_owner'});}}}const u2=new URL(r.path+u.search,'http://x');
       if(r.via==='prefix'&&req.method==='GET'&&!/^\/(mcp|v1\/)/.test(r.path))res.setHeader('set-cookie',`kpt=${String(r.wallet).toLowerCase()}; Path=/; Max-Age=3600; SameSite=Lax; Secure; HttpOnly`);
       res.on('finish',()=>{if((/^\/(oauth|phone\/enroll|onboard|\.well-known)/.test(r.path)&&req.method==='POST')||r.path==='/oauth/authorize')try{t.reindex();}catch{}});
+      /* t1408c: pass whether the wallet's data really changed (tenant changeMark before vs after), so read-only or anonymous POSTs send no silent push */
+      const mark0=typeof t.changeMark==='function'?t.changeMark():undefined;
+      if(onWrite)res.on('finish',()=>{try{onWrite(r.wallet,req.method,r.path,res.statusCode,mark0===undefined?undefined:t.changeMark()!==mark0);}catch{}});
       await t.handle(req,res,u2,J);
     }catch(e){obs?.log?.('route_error',{code:e?.status??500});try{if(!res.headersSent)J(e?.status??500,{error:e?.status===413?'too_large':'error'});}catch{}}};}

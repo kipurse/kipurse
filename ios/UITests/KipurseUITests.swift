@@ -33,7 +33,13 @@ final class KipurseUITests: XCTestCase {
     print("t1396 revealAboveTabBar steps=\(n) row=\(e.frame) tabBar=\(tb.frame)")
     if tb.exists { XCTAssertLessThanOrEqual(e.frame.maxY, tb.frame.minY, "row cannot be scrolled above the tab bar (app bug, not a test issue)", file: file, line: line) }
   }
-  func tapPreset(_ label: String, _ index: Int) { let e = app.buttons.matching(NSPredicate(format: "label == %@", label)).element(boundBy: index); reveal(e); e.tap() }
+  /// t1402: same footgun as t1396/revealAboveTabBar — on iPhone 17 a preset tile can be "hittable" while its centre sits under the tab bar.
+  /// Tapping it then hits the selected [zh] tab, which pops the limits page back to the wallet root, so later checks (limits.fee) run on the wrong screen.
+  func tapPreset(_ label: String, _ index: Int) {
+    let e = app.buttons.matching(NSPredicate(format: "label == %@", label)).element(boundBy: index)
+    revealAboveTabBar(e)
+    e.tap()
+  }
   /// Sheets slide in; a tap during the animation can be dropped. Wait until the element is hittable and settled, then tap.
   func tapWhenReady(_ e: XCUIElement, timeout: TimeInterval = 8) {
     let end = Date().addingTimeInterval(timeout); var last = CGRect.null
@@ -308,8 +314,10 @@ final class KipurseUITests: XCTestCase {
   func testLimitsShowsUSDCFee() {
     launch("main")
     openLimits()
+    XCTAssertTrue(app.navigationBars["钱包安全上限"].waitForExistence(timeout: 5))
     tapPreset("2 USDC", 0); tapPreset("5 USDC", 1); tapPreset("5000 USDC", 0)
-    let fee = app.staticTexts["limits.fee"]; reveal(fee); XCTAssertTrue(fee.waitForExistence(timeout: 5))
+    XCTAssertTrue(app.navigationBars["钱包安全上限"].exists, "limits page must stay open; a preset tap under the tab bar pops to the wallet tab root")
+    let fee = app.staticTexts["limits.fee"]; revealAboveTabBar(fee); XCTAssertTrue(fee.waitForExistence(timeout: 5))
     XCTAssertTrue(fee.label.contains("USDC"), fee.label); XCTAssertTrue(fee.label.contains("ETH"), fee.label)
     XCTAssertTrue(fee.label.contains("永远不用 ETH") || fee.label.contains("Never ETH"), fee.label); shot("limits-usdc-fee")
   }

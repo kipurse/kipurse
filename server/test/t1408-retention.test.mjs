@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// t1408 (decision 191 item 4): 90-day text deletion clears only free text, only when old and not pending, and never the dedupe / money columns.
+import test from 'node:test';import assert from 'node:assert/strict';import {DatabaseSync} from 'node:sqlite';
+import {pruneOldTexts,createRetention,retentionValue,RETENTION_DAYS} from '../src/v5/text-retention.mjs';
+const D=864e5,NOW=1_800_000_000_000,OLD=NOW-91*D,NEW=NOW-10*D;
+function db(){const d=new DatabaseSync(':memory:');d.exec(`
+  CREATE TABLE purchases(purchase_key TEXT PRIMARY KEY,intent_id TEXT,payee TEXT,amount TEXT,state TEXT,tx_hash TEXT,created_at INTEGER);
+  CREATE TABLE purchase_label(purchase_key TEXT PRIMARY KEY,label TEXT NOT NULL);
+  CREATE TABLE intents(intent_id TEXT PRIMARY KEY,goal TEXT NOT NULL,created_by TEXT NOT NULL,created_at INTEGER NOT NULL);
+  CREATE TABLE claims(intent_id TEXT,line_key TEXT,agent_id TEXT,note TEXT,lease_until INTEGER,created_at INTEGER);
+  CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER,agent_id TEXT,purchase_key TEXT,name TEXT,detail TEXT);
+  CREATE TABLE mandate_proposal(id TEXT PRIMARY KEY,created_at INTEGER,state TEXT,by TEXT,reason TEXT,user_request TEXT,items_json TEXT,dedupe TEXT,decided_at INTEGER);
+  CREATE TABLE owner_ask(approval_id TEXT PRIMARY KEY,agent_id TEXT,idem TEXT,spec_json TEXT,payee TEXT,amount TEXT,name TEXT,note TEXT,created_at INTEGER,expires_at INTEGER,state TEXT);
+  CREATE TABLE idempotency(idem_key TEXT PRIMARY KEY,agent_id TEXT,request_hash TEXT,purchase_key TEXT,response TEXT,created_at INTEGER);`);
+  const i=(sql,...a)=>d.prepare(sql).run(...a);
+  i(`INSERT INTO purchases VALUES('p_old','i_old','0xpayee','5000000','paid','0xtx1',?)`,OLD);i(`INSERT INTO purchases VALUES('p_new','i_new','0xpayee','1000000','paid','0xtx2',?)`,NEW);
+  i(`INSERT INTO purchases VALUES('p_open','i_o','0xpayee','1','submitted',NULL,?)`,OLD);
+  for(const k of ['p_old','p_new','p_open'])i(`INSERT INTO purchase_label VALUES(?,?)`,k,'label '+k);
+  i(`INSERT INTO intents VALUES('i_old','buy coffee for Bob','agent:a',?)`,OLD);i(`INSERT INTO intents VALUES('i_new','buy tea','agent:a',?)`,NEW);
+  i(`INSERT INTO claims VALUES('i_old','l','agent:a','old note',0,?)`,OLD);
+  i(`INSERT INTO events(at,agent_id,purchase_key,name,detail) VALUES(?,?,?,?,?)`,OLD,'agent:a','p_old','paid','detail old');i(`INSERT INTO events(at,agent_id,purchase_key,name,detail) VALUES(?,?,?,?,?)`,NEW,'agent:a','p_new','paid','detail new');
+  i(`INSERT INTO mandate_proposal VALUES('m_old',?,'approved','agent:a','because','please','[{"single":"1"}]','dd1',?)`,OLD,OLD);i(`INSERT INTO mandate_proposal VALUES('m_pend',?,'pending','agent:a','r','u','[]','dd2',NULL)`,OLD);
+  i(`INSERT INTO owner_ask VALUES('a_old','agent:a','idem1','{}','0xpayee','1','Shop','AI note',?,?,'paid')`,OLD,OLD+D);i(`INSERT INTO owner_ask VALUES('a_pend','agent:a','idem2','{}','0xpayee','1','Shop','AI note 2',?,?,'pending')`,OLD,NOW+D);
+  i(`INSERT INTO idempotency VALUES('k1','agent:a','h','p_old','{}',?)`,OLD);return d;}
+const one=(d,sql,...a)=>d.prepare(sql).get(...a);
+test('t1408: old free text is cleared; new, pending and money / dedupe columns are kept',()=>{const d=db();const r=pruneOldTexts(d,NOW-RETENTION_DAYS*D);
+  assert.equal(one(d,`SELECT count(*) n FROM purchase_label WHERE purchase_key='p_old'`).n,0);
+  assert.equal(one(d,`SELECT count(*) n FROM purchase_label WHERE purchase_key IN ('p_new','p_open')`).n,2,'new + still-open purchases keep labels');
+  assert.equal(one(d,`SELECT goal FROM intents WHERE intent_id='i_old'`).goal,'');assert.equal(one(d,`SELECT goal FROM intents WHERE intent_id='i_new'`).goal,'buy tea');
+  assert.equal(one(d,`SELECT note FROM claims`).note,null);
+  assert.equal(one(d,`SELECT detail FROM events WHERE purchase_key='p_old'`).detail,null);assert.equal(one(d,`SELECT detail FROM events WHERE purchase_key='p_new'`).detail,'detail new');
+  const m=one(d,`SELECT * FROM mandate_proposal WHERE id='m_old'`);assert.equal(m.reason,null);assert.equal(m.user_request,null);assert.equal(m.dedupe,'dd1');assert.equal(m.items_json,'[{"single":"1"}]');
+  assert.equal(one(d,`SELECT reason FROM mandate_proposal WHERE id='m_pend'`).reason,'r','pending proposal untouched');
+  const a=one(d,`SELECT * FROM owner_ask WHERE approval_id='a_old'`);assert.equal(a.note,null);assert.equal(a.idem,'idem1');assert.equal(a.name,'Shop');assert.equal(a.amount,'1');
+  assert.equal(one(d,`SELECT note FROM owner_ask WHERE approval_id='a_pend'`).note,'AI note 2');
+  const p=one(d,`SELECT * FROM purchases WHERE purchase_key='p_old'`);assert.equal(p.amount,'5000000');assert.equal(p.tx_hash,'0xtx1');assert.equal(p.payee,'0xpayee');
+  assert.equal(one(d,`SELECT count(*) n FROM idempotency`).n,1,'dedupe layer untouched');
+  assert.equal(r.purchase_label,1);assert.equal(r.owner_ask,1);
+  assert.deepEqual(Object.values(pruneOldTexts(d,NOW-RETENTION_DAYS*D)).reduce((x,y)=>x+y,0),0,'second run changes nothing');});
+test('t1408: older ledgers without some tables; bad cutoff refused',()=>{const d=new DatabaseSync(':memory:');d.exec(`CREATE TABLE events(id INTEGER PRIMARY KEY,at INTEGER,agent_id TEXT,purchase_key TEXT,name TEXT,detail TEXT)`);
+  assert.deepEqual(pruneOldTexts(d,NOW),{events:0});assert.throws(()=>pruneOldTexts(d,0),/bad cutoff/);assert.deepEqual(pruneOldTexts(null,NOW),{});});
+test('t1408: option value and 12-hour throttle',()=>{assert.equal(retentionValue(90),90);assert.equal(retentionValue('90'),null);/* t1408c: the app sends the number 90; strings are refused */assert.equal(retentionValue(0),null);assert.equal(retentionValue(30),null);
+  let days=null,t=NOW;const d=db();const R=createRetention({getDb:()=>d,getDays:()=>days,now:()=>t});
+  assert.equal(R.maybe(),null,'off: nothing');days=90;assert.ok(R.maybe(),'on: runs');assert.equal(R.maybe(),null,'throttled');
+  t+=12*3600e3;assert.ok(R.maybe(),'after 12 h runs again');assert.ok(R.maybe(true),'force runs');});
+test('t1408: no ledger yet (engine not built) -> no run and no throttle',()=>{let ready=false;const d=db();const R=createRetention({getDb:()=>ready?d:undefined,getDays:()=>90,now:()=>NOW});
+  assert.equal(R.maybe(),null);ready=true;assert.ok(R.maybe(),'runs as soon as the ledger exists');});
+test('t1408c (review HIGH): the agent purpose text inside JSON columns is cleared too; structured keys, open rows and APPROVED proposals stay',()=>{
+  const d=db();const i=(sql,...a)=>d.prepare(sql).run(...a);
+  d.exec(`CREATE TABLE purchase_order(purchase_key TEXT PRIMARY KEY,created_at INTEGER,agent_id TEXT,payee TEXT,amount TEXT,tier TEXT,address_status TEXT,order_json TEXT);
+    CREATE TABLE payment_hold(id TEXT PRIMARY KEY,idem_key TEXT,created_at INTEGER,release_at INTEGER,agent_id TEXT,payee TEXT,amount TEXT,tier TEXT,args_json TEXT,state TEXT);`);
+  const ord=JSON.stringify({item:'red shoes',merchant:'Shoe Shop',user_request:'buy me red shoes',price_comparison:[{merchant:'A',price:'1',url:'https://a'}],max_price:'50',mandateId:'mnd_1',source:'agent',statusUrl:'https://s'});
+  i(`INSERT INTO purchase_order VALUES('p_old',?,'agent:a','0xpayee','5000000','trust_list','ok',?)`,OLD,ord);
+  i(`INSERT INTO purchase_order VALUES('p_open',?,'agent:a','0xpayee','1','trust_list','ok',?)`,OLD,ord);
+  i(`INSERT INTO purchase_order VALUES('p_new',?,'agent:a','0xpayee','1','trust_list','ok',?)`,NEW,ord);
+  i(`INSERT INTO payment_hold VALUES('h_done','hk1',?,0,'agent:a','0xpayee','1','x','{"order":{"item":"tv"},"note":"big"}','released')`,OLD);
+  i(`INSERT INTO payment_hold VALUES('h_pend','hk2',?,0,'agent:a','0xpayee','1','x','{"order":{"item":"tv"}}','pending')`,OLD);
+  i(`UPDATE owner_ask SET spec_json=? WHERE approval_id IN ('a_old','a_pend')`,JSON.stringify({args:{payee:'0xpayee',amount:'1',order:{item:'desk',user_request:'buy a desk'},note:'standing desk'}}));
+  i(`INSERT INTO mandate_proposal VALUES('m_rej',?,'rejected','agent:a','r','u','[{"kind":"one_off","label":"Desk","oneOff":{"payee":"0xp","note":"desk"}}]','dd3',?)`,OLD,OLD);
+  i(`UPDATE mandate_proposal SET items_json='[{"kind":"one_off","label":"Coffee","oneOff":{"payee":"0xp","note":"coffee"}}]' WHERE id='m_old'`);
+  pruneOldTexts(d,NOW-RETENTION_DAYS*D);
+  const o=JSON.parse(one(d,`SELECT order_json FROM purchase_order WHERE purchase_key='p_old'`).order_json);
+  for(const k of ['item','merchant','user_request','price_comparison'])assert.ok(!(k in o),'gone: '+k);
+  assert.equal(o.mandateId,'mnd_1');assert.equal(o.max_price,'50');assert.equal(o.source,'agent');assert.equal(o.statusUrl,'https://s');
+  assert.equal(JSON.parse(one(d,`SELECT order_json FROM purchase_order WHERE purchase_key='p_open'`).order_json).item,'red shoes','still-open purchase keeps its text');
+  assert.equal(JSON.parse(one(d,`SELECT order_json FROM purchase_order WHERE purchase_key='p_new'`).order_json).item,'red shoes','recent purchase keeps its text');
+  assert.equal(one(d,`SELECT args_json FROM payment_hold WHERE id='h_done'`).args_json,'{}');
+  assert.equal(JSON.parse(one(d,`SELECT args_json FROM payment_hold WHERE id='h_pend'`).args_json).order.item,'tv','pending hold untouched');
+  const sp=JSON.parse(one(d,`SELECT spec_json FROM owner_ask WHERE approval_id='a_old'`).spec_json);assert.equal(sp.args.order.item,undefined);assert.equal(sp.args.note,undefined);assert.equal(sp.args.payee,'0xpayee');assert.equal(sp.args.amount,'1');
+  assert.equal(JSON.parse(one(d,`SELECT spec_json FROM owner_ask WHERE approval_id='a_pend'`).spec_json).args.order.item,'desk','pending ask untouched');
+  const rj=JSON.parse(one(d,`SELECT items_json FROM mandate_proposal WHERE id='m_rej'`).items_json)[0];assert.equal(rj.label,'');assert.equal(rj.oneOff.note,undefined);assert.equal(rj.oneOff.payee,'0xp');
+  assert.equal(JSON.parse(one(d,`SELECT items_json FROM mandate_proposal WHERE id='m_old'`).items_json)[0].oneOff.note,'coffee','approved proposal items are signed: kept');
+  assert.equal(one(d,`SELECT count(*) n FROM purchase_order o WHERE o.order_json LIKE '%"mandateId":"mnd_1"%'`).n,3,'allowance spending match (LIKE on mandateId) still works');});
+test('t1408c: on/off values are exact; a failed prune retries in an hour, not on every poll',()=>{
+  assert.equal(retentionValue(90),90);for(const v of ['90',null,false,'',[],0,89])assert.equal(retentionValue(v),null,String(v));
+  let t=NOW,n=0;const R=createRetention({getDb:()=>({exec(){throw Error('disk')},prepare(){throw Error('disk')}}),getDays:()=>90,now:()=>t,log:()=>{n++;}});
+  R.maybe();assert.equal(n,1);t+=30e3;R.maybe();assert.equal(n,1,'no retry 30 s later');t+=3600e3;R.maybe();assert.equal(n,2,'retries after an hour');});

@@ -19,8 +19,16 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
     let hex = t.map { String(format: "%02x", $0) }.joined(); UserDefaults.standard.set(hex, forKey: "apnsToken"); Task { await PushBridge.upload() }
   }
   func application(_ app: UIApplication, didFailToRegisterForRemoteNotificationsWithError e: Error) {}
+  /// t1407 (decision 192): pushes carry `content-available` (alerts) or are silent `kind: sync` pushes; either one means "your state
+  /// changed, refresh". The app refreshes only while open (AppModel.nudge); nothing is fetched in the background here.
+  func application(_ app: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any], fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void) {
+    if PollPolicy.isNudge(info) { NotificationCenter.default.post(name: PushBridge.serverNudge, object: nil) }
+    done(.noData)
+  }
 }
 enum PushBridge {
+  /// t1407: posted when a server push asks the open app to refresh now.
+  static let serverNudge = Notification.Name("kipurse.serverNudge")
   #if DEBUG
   static func debugMandateNotification() async {
     let c = UNUserNotificationCenter.current()

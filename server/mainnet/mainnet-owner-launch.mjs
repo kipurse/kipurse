@@ -53,6 +53,8 @@ export async function startMainnet({overrides={},stateFile=join(DATA,'runtime-st
   const suiteOf54=rec=>V54W&&rec&&String(rec.wallet).toLowerCase()===V54W?{name:'v5.4',adapter:getAddress('0x99D8dFEC40023F53F6e451f9afFF7Efc223B7Aaa'),trust:getAddress('0x22eF1633252653932076cB911b155F9D7f73A9E9')}:suiteOf55(rec);   // t1214 (t1250: suiteOf55 = suiteOf unless KIPURSE_V55=1)
   const {rpcTransport,rpcUrls}=await import(G+'src/v5/rpc.mjs');const {createSqliteKV,createMemoryKV}=await import(G+'src/v5/store.mjs');const {createObs}=await import(G+'src/v5/obs.mjs');
   const rpc=overrides.rpc??(process.env.KIPURSE_RPC_URLS?rpcUrls(process.env.KIPURSE_RPC_URLS):X.engine.rpcUrls??X.engine.rpc);const pub=createPublicClient({chain:base,transport:rpcTransport(rpc)});
+  /* t1405 (decision 190 item 3): one shared USDC transfer index for all wallets (off unless KIPURSE_GLOBAL_INDEX=1; then per-wallet scans stop) */
+  const TIDX=process.env.KIPURSE_GLOBAL_INDEX==='1'?(await import(G+'src/v5/indexer.mjs')).createTransferIndex({pub,token:X.token,file:process.env.KIPURSE_INDEX_FILE??join(DATA,'transfer-index.sqlite'),log:(e,d)=>{try{console.log(JSON.stringify({t:new Date().toISOString(),event:e,...(d??{})}));}catch{}}}):null;   /* t1408c: skipped-address log */
   const {sealKV,scrubUrls}=await import(G+'src/v5/store.mjs');const DATA_KEY0=overrides.dataKey??loadDataKey(process.env.KIPURSE_DATA_KEY_FILE);
   /* t1265: personal-data KV values (push tokens, read grants, onramp email / phone, sign-in + setup records, signer grants) are sealed with a
      per-tenant subkey of the at-rest data key when one is configured (store.mjs sealKV); without a key the KV is unchanged. */
@@ -86,6 +88,8 @@ export async function startMainnet({overrides={},stateFile=join(DATA,'runtime-st
   const PER_USER_EXEC=(overrides.perUserExecutor??ENV.KIPURSE_PER_USER_EXECUTOR)==='1'||overrides.perUserExecutor===true;
   const KR=createExecutorKeyring({dir:overrides.executorDir??join(DATA,'executors'),dataKey:DATA_KEY,allowPlain:!!fork||!!overrides.allowPlainExecutorKeys});
   const PUSH=createPush({config:apnsConfigFromEnv(ENV),log:(n,d)=>OBS.log(n,d)});
+  /* t1407 decision 192: silent 'refresh now' push after a wallet's state changes (needs push.sync; otherwise a no-op) */
+  const {createSyncNotifier,isStateWrite}=await import(G+'src/v5/push-sync.mjs');let SYNC=null;
   /* t1265: ONE tombstone file for every wallet, HMAC-keyed (KIPURSE_TOMBSTONE_KEY_FILE, else a subkey of the data key; old v1 lines still match). */
   const UD=await import(G+'src/v5/user-data.mjs');const TOMB_KEY=overrides.tombstoneKey??await UD.tombstoneKey({file:ENV.KIPURSE_TOMBSTONE_KEY_FILE||null,dataKey:DATA_KEY});
   if(!TOMB_KEY)OBS.log('tombstone_key',{keyed:false});
@@ -103,6 +107,7 @@ export async function startMainnet({overrides={},stateFile=join(DATA,'runtime-st
      personal data the erase could not reach). */
   const copyPush=(from,to)=>{try{const t=String(to).toLowerCase(),a=kvKey('push',String(from).toLowerCase(),'tokens'),b=kvKey('push',t,'tokens'),f=kvKey('push',t,'moved');if(KV.get(f)){try{KV.del(a);}catch{}return;}const o=KV.get(a)??[];if(o.length&&!(KV.get(b)??[]).length){KV.put(b,o);OBS.log('push_moved',{count:o.length});}KV.put(f,{from:String(from).toLowerCase(),at:Date.now()});try{KV.del(a);}catch{}}catch{}};
   const pushTokens=w=>pushTokenList(KV,kvKey('push',String(w).toLowerCase(),'tokens'));/* t1243 decision 113: src/v5/push-tokens.mjs (new token replaces this phone's previous one) */
+  SYNC=createSyncNotifier({push:PUSH,tokensFor:pushTokens,minGapMs:Number(ENV.KIPURSE_SYNC_PUSH_GAP_MS??30000)});   // t1407 decision 192
   const CACHE=createTenantCache({reg:REG,load:rec=>buildTenant(rec),max:Number(ENV.KIPURSE_MAX_TENANTS_IN_MEMORY??500)});const TEN={values:()=>CACHE.values(),get size(){return CACHE.size();}};
   const getTenant=w=>CACHE.get(w);
   /* t1214: V5.4 owner signer grants (flag KIPURSE_V54_SIGNER_TRUST=1 AND suite v5.4; else nothing is wired and signed orders behave as before). */
@@ -135,7 +140,7 @@ export async function startMainnet({overrides={},stateFile=join(DATA,'runtime-st
     else OBS.log('v55_keeper_unusable',{});
     return out;}
   async function buildTenant(rec){let SU=suiteOf54(rec);/* t1197 decision 92: this wallet's contract suite (V5.2 unless its record says V5.3) */const F=recFiles(rec);const ST=storeFor(rec.wallet);const st=ST.readJson(F.state,{});
-    const R={...rec,state:st,save:()=>ST.writeJson(F.state,st),
+    const R={...rec,state:st,save:()=>{R.saves=(R.saves??0)+1;/* t1408c: change mark for silent pushes */return ST.writeJson(F.state,st);},
       agents:ST.readJson(F.agents,[]),engineFiles:F.engine,ledgerCacheFile:F.ledgerCache,fromBlock:rec.fromBlock??0};
     if(!R.state.permission)R.state.permission=rec.permission??(rec.publicPath===''?X.currentPermission:undefined);if(!R.state.permission)throw Error('tenant has no permission');
     /* t1214 (decision 102): only if the owner-signed switch to V5.4 happened (migration record in KV, written by the flag-gated /migrate-v54 flow):
@@ -148,7 +153,7 @@ export async function startMainnet({overrides={},stateFile=join(DATA,'runtime-st
     const TPUBLIC=PUBLIC0+(rec.publicPath??('/t/'+String(rec.wallet).toLowerCase()));
     /* t1262 (decision 132): a failed history scan is logged (at most once a minute per wallet), never silently shown as "no records" */
     let ledFailAt=0;const ledFail=e=>{if(Date.now()-ledFailAt<60e3)return;ledFailAt=Date.now();OBS.log('ledger_scan_failed',{error:scrubUrls(e?.shortMessage??e?.message??e).slice(0,80)});};
-    const {createLedger}=await import(G+'src/v5/ledger.mjs');const LED=createLedger({pub,token:X.token,wallet:R.wallet,vault:R.vault,paymasters:OP.paymasters,names:{[String(R.owner).toLowerCase()]:'你的 Base Account'}/* zh ledger text; the app shows its own English */,owner:R.owner,ownerPaymasters:OP.ownerPaymasters,feeTo:OP.feeTo/* t1129: official fee address (fixed); wallet-paid network fees show as fee rows */,fromBlock:R.fromBlock,file:R.ledgerCacheFile});
+    const {createLedger}=await import(G+'src/v5/ledger.mjs');const LED=createLedger({pub,token:X.token,wallet:R.wallet,vault:R.vault,paymasters:OP.paymasters,names:{[String(R.owner).toLowerCase()]:'你的 Base Account'}/* zh ledger text; the app shows its own English */,owner:R.owner,ownerPaymasters:OP.ownerPaymasters,feeTo:OP.feeTo/* t1129: official fee address (fixed); wallet-paid network fees show as fee rows */,fromBlock:R.fromBlock,file:R.ledgerCacheFile,index:TIDX});
   const S=R.state;const save=R.save;
   const valid=p=>pub.readContract({address:X.manager,abi:v5Abi,functionName:'isValid',args:[permissionFromJson(p)]});
   if(!await valid(S.permission))throw Error('stored permission is not valid on chain for tenant');
@@ -174,6 +179,8 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
     if(!overrides.session){try{cfg.session=KR.accountFor(R.wallet,S.permission);cfg.executorMode='per_user';}catch{delete cfg.session;cfg.executorMode='shared_legacy';}}
     engine=createEngineV5(cfg,{ledgerFile:R.engineFiles.ledgerFile??overrides.ledgerFile??cfg.ledgerFile});};boot();
   const E0=new Proxy({},{get:(_,k)=>engine[k]});const E=guardEngine(E0,{guard:SAFE,wallet:R.wallet});const O=()=>cfg.__trustRequestsOwner;
+  /* t1408 (decision 191 item 4): owner's optional 90-day deletion of purpose text and notes (Settings -> Privacy); runs at most every 12 h while this wallet is loaded */
+  const {createRetention,retentionValue}=await import(G+'src/v5/text-retention.mjs');const RET=createRetention({getDb:()=>E.ledger.db,getDays:()=>S.textRetentionDays??null,log:(e,d)=>OBS.log(e,d)});try{RET.maybe();}catch{}
   const pol=()=>decodePolicyV5(permissionFromJson(S.permission).extraData);const target=BigInt(R.targetSingle??decodePolicyV5(permissionFromJson(S.permission).extraData).single);
   const {createEverydayLimits,changeCost,EVERYDAY_WHY,consentSpend,everydayDigest}=await import(G+'src/v5/everyday-limits.mjs');
   const everyKV={get:k=>KV.get(k),set:(k,v)=>KV.put(k,v),del:k=>KV.del(k)};const everyKey=kvKey('everyday',null,String(R.wallet).toLowerCase());
@@ -247,7 +254,7 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
     /* t1185 decision 85: today's on-chain operations of the vault (V5.3 only; read-only; null if unknown) */
     let ops=null;try{const t=await opsToday({pub,vault:R.vault});ops=t.supported?{supported:true,perDayCount:String(t.cap),usedTodayCount:String(t.used),leftCount:String(t.left),resetsAt:t.resetsAt}:{supported:false};}catch{ops=null;}
     return {mode:'MAIN',chainId:8453,explorer:'https://basescan.org',balance:String(st.usdc),ops,reserve:String(st.vault?.balance??0),vault:{address:st.vault?.address,balance:String(st.vault?.balance??0)},
-      paused:!!st.paused,safetyPause:SAFE.paused(R.wallet),pausedUntil:String(st.pausedUntil??0),main:{single:String(p.single),daily:String(p.daily)},everyday:(()=>{try{return EVD.get();}catch{return null;}})(),caps:{single:String(p.single),daily:String(p.daily),term:String(p.term),openSingle:String(p.openSingle)/* t1281: today's signed stranger limits, so the limits page keeps them */,openDaily:String(p.openDaily),start:String(S.permission.start),end:String(S.permission.end)},limitsPending:(()=>{try{return LIM.pending();}catch{return null;}})(),holds:(()=>{try{return engine?.listHolds?.()??[];}catch{return [];}})(),ledger:(()=>{try{LED.refresh().catch(ledFail);return LED.view({wallet:String(st.usdc),vault:String(st.vault?.balance??0)}).rows.map(r=>{if(r.kind!=='payment')return r;let o=null;try{o=engine?.orderForTx?.(r.tx)??null;}catch{}return o?{...r,order:o}:r;});}catch{return [];}})(),
+      paused:!!st.paused,safetyPause:SAFE.paused(R.wallet),textRetentionDays:(()=>{try{RET.maybe();}catch{}return S.textRetentionDays??null;})()/* t1408 */,pausedUntil:String(st.pausedUntil??0),main:{single:String(p.single),daily:String(p.daily)},everyday:(()=>{try{return EVD.get();}catch{return null;}})(),caps:{single:String(p.single),daily:String(p.daily),term:String(p.term),openSingle:String(p.openSingle)/* t1281: today's signed stranger limits, so the limits page keeps them */,openDaily:String(p.openDaily),start:String(S.permission.start),end:String(S.permission.end)},limitsPending:(()=>{try{return LIM.pending();}catch{return null;}})(),holds:(()=>{try{return engine?.listHolds?.()??[];}catch{return [];}})(),ledger:(()=>{try{LED.refresh().catch(ledFail);return LED.view({wallet:String(st.usdc),vault:String(st.vault?.balance??0)}).rows.map(r=>{if(r.kind!=='payment')return r;let o=null;try{o=engine?.orderForTx?.(r.tx)??null;}catch{}return o?{...r,order:o}:r;});}catch{return [];}})(),
       spent:{today:String(st.todaySpent),term:String(st.termSpent)},setup:{active:true,wallet:R.wallet,owner:R.owner,human:{perPayment:(Number(p.single)/1e6).toString(),perDay:(Number(p.daily)/1e6).toString(),termTotal:(Number(p.term)/1e6).toString()}},
       agents:list,purchases,trustRequests:{pending:tr.pending.filter(r=>!String(r.agentId??'').startsWith('owner-ask:')).map(r=>({...r,chainId:8453,chain:'base'}))},connectRequests:OA.pendingList(),payeeBook:(()=>{try{return (engine?.addressBook?.()??[]).filter(x=>x.status!=='new').slice(0,50).map(x=>({name:x.name,address:x.address,status:x.status}));}catch{return [];}})(),/* t1158: names Siri may say (server resolves them again) */phone:{fingerprint:PH.active()?.fingerprint??null},trustedMerchants:await trustedMerchants()};};
   /* t1241 decision 111: the owner's trusted merchant DOMAINS (V5.4 grants), read-only for the app: caps, expiry, who signs its orders, auto-pay paused */
@@ -317,7 +324,7 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
   const {createUserDataEraser,mainnetEraseParts,createTombstones,applyTombstone,kvUserParts}=await import(G+'src/v5/user-data.mjs');
   const TOMB=TOMB_G;   // t1265: shared, HMAC-keyed
   const ERASE=createUserDataEraser({kv:KV,tomb:TOMB,onErased:(w,t)=>{S.erasedAt=t;save();},enabled:(overrides.userErase??process.env.KIPURSE_USER_ERASE)==='1'||overrides.userErase===true,resolveTenant:async req=>PS.check(req)?{wallet:R.wallet,phone:PH}:null,
-    parts:[{name:'tenant-index',forget:()=>{unindex();return {ok:true};}},...kvUserParts(KV),{name:'safety',forget:()=>SAFE.forget(R.wallet)},{name:'executor-key',forget:()=>KR.forget(R.wallet)},{name:'withdraw',forget:()=>WD.forget()},...mainnetEraseParts({S,save,ownerPay:OPAY,phone:PH,ledgerCache:LED,limits:{forget:()=>{try{EVD.forget();}catch{}return LIM.forget();}},trustOwner:()=>O(),getDb:()=>E.ledger.db,agents,kv:KV,siri:SC/* t1275 */}),
+    parts:[{name:'tenant-index',forget:()=>{unindex();return {ok:true};}},...kvUserParts(KV),{name:'safety',forget:()=>SAFE.forget(R.wallet)},{name:'executor-key',forget:()=>KR.forget(R.wallet)},{name:'sync-push',forget:()=>SYNC?.forget(R.wallet)??{ok:true}},/* t1407: in-memory send times only */{name:'withdraw',forget:()=>WD.forget()},...mainnetEraseParts({S,save,ownerPay:OPAY,phone:PH,ledgerCache:LED,limits:{forget:()=>{try{EVD.forget();}catch{}return LIM.forget();}},trustOwner:()=>O(),getDb:()=>E.ledger.db,agents,kv:KV,siri:SC/* t1275 */}),
       /* t1265: what the parts above could not reach - the wallets this owner moved away from (each fully erased + tombstoned), the owner-keyed
          V5.5 move record, the at-rest migration backups, the registry record (marked erased), and deleted KV values folded out of the WAL */
       {name:'moved-from-wallets',forget:async()=>{for(const r of UD.movedFromChain(REG,R.wallet,followMoved))await eraseRetired(r);}},
@@ -424,6 +431,9 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
         let openReservations=[];try{openReservations=E0.openReservations?.()??[];}catch{openReservations=[];}
         return j(200,{ok:true,server:p,chain,openReservations,note:p.until===null?'AI payments are stopped until you resume them. On chain the pause is renewed every day while it lasts.':'AI payments are stopped until '+new Date(p.until).toISOString()+'. On chain the pause is renewed while it lasts. You can resume early.'});}
       if(u.pathname==='/safety/holds'&&req.method==='GET'){if(!PS.check(req))return j(401,{error:'phone_session_required'});return j(200,{holds:E0.listHolds?.({all:u.searchParams.get('all')==='1'})??[]});}
+      /* t1408 (decision 191 item 4): turn the 90-day text deletion on (days 90) or off (days 0); phone session only */
+      if(u.pathname==='/privacy/retention'&&req.method==='POST'){if(!PS.check(req))return j(401,{error:'phone_session_required'});const b=await readJson(req).catch(()=>({}));const v=retentionValue(b?.days);
+        if(v===null&&b?.days!==0)return j(400,{error:'bad_days',allowed:[0,90]});/* t1408c: only the numbers 0 and 90 */if(v)S.textRetentionDays=v;else delete S.textRetentionDays;save();if(v){try{RET.maybe(true);}catch{}}OBS.log('text_retention_set',{count:v?1:0});return j(200,{ok:true,textRetentionDays:v});}
       if(u.pathname==='/safety/holds/cancel'&&req.method==='POST'){if(!PS.check(req))return j(401,{error:'phone_session_required'});const b=await readJson(req).catch(()=>({}));const r=E0.cancelHold?.(String(b?.id??''))??{ok:false};OBS.log('hold_cancel',{ok:!!r.ok});return j(r.ok?200:409,r);}
       if(u.pathname.startsWith('/siri/')&&req.method==='POST'){SIRI??=(await import(G+'src/v5/siri.mjs')).createSiriAgent(E);const b=await readJson(req).catch(()=>({}));const viaCred=!PS.check(req)&&u.pathname==='/siri/buy'&&SC.check(req);const [st,out]=await SIRI.handle(u.pathname,b,{authed:!!PS.check(req)||viaCred,seen:id=>{seen(id);if(!S.siriAgent){S.siriAgent={since:new Date().toISOString()};save();}}});if(u.pathname==='/siri/buy'&&out?.decision==='ask_owner'&&out?.approvalId)SC.remember(out.approvalId,b);OBS.log('siri',{path:u.pathname,decision:out?.decision??null,via:viaCred?'credential':'session'});return j(st,(await import(G+'src/v5/usdc-out.mjs')).forAI(out));}   /* t1166 (decision 80): Siri answers are AI-facing too */
       if(u.pathname.startsWith('/safety/mandates')||u.pathname==='/safety/agents/stop'||u.pathname==='/safety/report'){if(!PS.check(req))return j(401,{error:'phone_session_required'});const M=E0.mandates;
@@ -480,7 +490,10 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
   // t784: restored-from-backup data must not bring an erased user back (tombstones live outside data/, see user-data.mjs)
   try{const r=await applyTombstone({tomb:TOMB,wallet:R.wallet,erasedAt:S.erasedAt,erase:w=>ERASE.erase(w),mark:t=>{S.erasedAt=t;save();}});OBS.log('tombstone_check',{reason:r,count:TOMB.count()});}
   catch(e){OBS.log('tombstone_check',{reason:'error'});if(!fork&&ENV.KIPURSE_TOMBSTONE_STRICT!=='0')throw e;}
-  return {wallet:R.wallet,rec,handle,saveState:()=>save(),reindex,unindex,PH,PS,OA,ONB,ERASE,OPAY,LIM,S,agents,engine:()=>engine,cfg,readState,ownerSurface,
+  /* t1408c (review MEDIUM): did a request really change this wallet? ledger writes (total_changes on the engine's connection) or a state save.
+     Used by the router so that only real changes send a silent push (not session challenges, read-only agent calls, OAuth redirects). */
+  const changeMark=()=>{let n=0;try{n=Number(engine?.ledger?.db?.prepare('SELECT total_changes() AS n').get()?.n??0);}catch{}return `${n}|${R.saves??0}`;};
+  return {wallet:R.wallet,rec,handle,changeMark,saveState:()=>save(),reindex,unindex,PH,PS,OA,ONB,ERASE,OPAY,LIM,S,agents,engine:()=>engine,cfg,readState,ownerSurface,
     revocations:()=>reloadRevocations(KV,agents),close:()=>{try{ownerSurface?.close();}catch{}try{engine?.ledger?.db?.close?.();}catch{}}};}
   // ---- global (tenant-less) surface: wallet discovery + new-user onboarding ----
   const {p256VerifyDigest:pv}=await import(G+'src/v5/phone-signer.mjs');const {hashMessage}=await import('viem');
@@ -588,7 +601,7 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
           const F=recFiles(rec);const ST=storeFor(NW);const ph=m.x?{seat:m.seat,active:{approver:m.seat,x:h(m.x),y:h(m.y),maxSingle:PS.NO_CEILING,maxDaily:PS.NO_CEILING,version:'seat2',fingerprint:PS.fingerprint(h(m.x),h(m.y)),enrolledAt:new Date().toISOString()}}:{seat:m.seat,active:null};
           ST.writeJson(F.state,{permission:m.newPermission,phone:ph});ST.writeJson(F.agents,[]);if(m.x)IDX.set('phone',h(m.x),NW);copyPush(old.wallet,NW);REG.update(old.wallet,{retired:true,movedTo:NW});OBS.log('tenant_moved_v55',{count:1});}}:null});
     SG55H.v=s;OBS.log('v55_pages',{enabled:true,move:!!old});return s;}catch(e){OBS.log('v55_pages',{enabled:false,reason:scrubUrls(e?.message??e).slice(0,80)});return null;}})();
-  const {withLang}=await import(G+'src/v5/i18n.mjs');const {withSignCors}=await import(G+'src/v5/cors.mjs');const agentSrv=httpMod.createServer(withSignCors(withLang(OBS.wrap(createAgentRouter({reg:REG,index:IDX,kv:KV,obs:OBS,tenants:CACHE,legacy:legacyRoute,env:ENV,verifyP256:pv,onboardNew:NEW,signin:SIGNIN,deposit:DEPOSIT,deployV53:DV53,deployV54:DV54,migrateV54:MG54,...(SG55?{signV55:SG55}:{}),rl:{ip:RL_IP,tenant:RL_T}})))));
+  const {withLang}=await import(G+'src/v5/i18n.mjs');const {withSignCors}=await import(G+'src/v5/cors.mjs');const agentSrv=httpMod.createServer(withSignCors(withLang(OBS.wrap(createAgentRouter({reg:REG,index:IDX,kv:KV,obs:OBS,tenants:CACHE,legacy:legacyRoute,env:ENV,verifyP256:pv,onboardNew:NEW,signin:SIGNIN,deposit:DEPOSIT,deployV53:DV53,deployV54:DV54,migrateV54:MG54,...(SG55?{signV55:SG55}:{}),rl:{ip:RL_IP,tenant:RL_T},onWrite:(w,m,p,st,ch)=>{if(isStateWrite(m,p,st,ch))SYNC?.changed(w);}})))));
   // t1238: a wallet that moved away (retired; its permission was revoked on chain) must not stop the server from starting
   if(legacy()){if(REG.get(legacy())?.retired)OBS.log('legacy_retired_not_loaded',{});else await getTenant(legacy());}   // t1265: a retired wallet is never built (no runtime, no index entries)
   {const r0=legacy()&&REG.get(legacy());if(r0?.retired&&r0.movedTo)copyPush(legacy(),r0.movedTo);}   // t1239: a move done before this release
@@ -601,7 +614,7 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
   const T0=async()=>{if(!legacy()||REG.get(legacy())?.retired)return null;try{return await getTenant(legacy());}catch(e){if(REG.get(legacy())?.retired)return null;throw e;}};const t0=await T0();   // t1238: retired (moved-away) legacy wallet must not stop startup
   return {signin:SIGNIN,registry:REG,index:IDX,tenant:getTenant,newOnboard:NEW,phone:t0?.PH,phoneSession:t0?.PS,ownerPay:t0?.OPAY,limits:t0?.LIM,readState:t0?.readState,oauth:t0?.OA,state:t0?.S,engine:()=>t0?.engine(),cfg:t0?.cfg,
     ownerSurface:t0?.ownerSurface,agentSrv,ownerUrl:`http://localhost:${ownerPort}`,agentUrl:`http://127.0.0.1:${agentPort}`,kv:KV,obs:OBS,
-    close:async()=>{clearInterval(revokeTimer);for(const t of TEN.values())try{(await t).close();}catch{}agentSrv.close();try{KV.close();}catch{}}};}
+    close:async()=>{clearInterval(revokeTimer);try{SYNC?.forget();}catch{}try{TIDX?.close();}catch{}/* t1408c */for(const t of TEN.values())try{(await t).close();}catch{}agentSrv.close();try{KV.close();}catch{}}};}
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fs.realpathSync(new URL(import.meta.url).pathname)){
   const GO=process.env.KIPURSE_MAINNET_GO??(()=>{try{return JSON.parse(fs.readFileSync(join(CONF,'mainnet-trustflow.config.json'))).ownerDecision?.go}catch{return null}})();
   if(GO!=='owner-confirmed')throw Error('Owner has not said go. Refusing to start on Base mainnet.');

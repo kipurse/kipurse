@@ -51,7 +51,7 @@ final class T1384ApplePayDirectTests: XCTestCase {
     XCTAssertTrue(v.contains("T(\"Apple Pay 充值\", \"Add money with Apple Pay\")"), "the button label stays")
     XCTAssertTrue(v.contains("ApplePayTopUpSheet().environmentObject(m)")); XCTAssertTrue(v.contains("deposit.applepay"))
   }
-  func testVersion115() throws { XCTAssertTrue(try src("project.yml").contains("CURRENT_PROJECT_VERSION: \"115\"")) }
+  func testVersion116() throws { XCTAssertTrue(try src("project.yml").contains("CURRENT_PROJECT_VERSION: \"116\"")) }
   func testOnlyACoinbaseHttpsPayLinkLoads() {
     XCTAssertNotNil(ApplePayOnramp.payURL(["url": "https://pay.coinbase.com/v2/api-onramp/embedded?x=1"]))
     for bad in ["https://evil.example/x", "http://pay.coinbase.com/x", "https://coinbase.com.evil.example/x", "javascript:alert(1)"] { XCTAssertNil(ApplePayOnramp.payURL(["url": bad]), bad) }

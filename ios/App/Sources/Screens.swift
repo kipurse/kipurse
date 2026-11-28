@@ -1119,6 +1119,8 @@ struct SettingsTab: View {
           if s.isMainnet {
             Section {   // t1038: limits moved — 钱包总限额 on the Wallet tab, AI 总限额 on AI Life
               NavigationLink { PhoneSignerView() } label: { Label(T("Face ID 批准", "Face ID approvals"), systemImage: "faceid") }.accessibilityIdentifier("settings.phone") }
+            // t1408 (decision 191 item 4, owner 2026-11-28): optional 90-day deletion of agent purpose text and notes
+            Section { TextRetentionToggle(s: s) } header: { Text(T("隐私", "Privacy")) } footer: { Text(T("打开后，AI 写的付款用途和你的备注满 90 天就从服务器删除（你批准过的授权里写的说明会保留）。金额、收款地址这些记账记录不受影响。", "When on, the purpose text AI agents write and your notes are deleted from our server after 90 days (the wording inside approvals you signed is kept). Accounting records such as amounts and payee addresses stay.")) }
 
           }
           #if KP_DEV_MIGRATION
@@ -1150,6 +1152,29 @@ struct SettingsTab: View {
       }
       .background(Brand.canvas)
       .toolbar(.hidden, for: .navigationBar)
+    }
+  }
+}
+
+/// t1408 (decision 191 item 4): the server keeps the choice (textRetentionDays in the wallet state) and deletes the texts itself.
+struct TextRetentionToggle: View {
+  @EnvironmentObject var m: AppModel
+  let s: WalletState
+  @State private var on: Bool? = nil
+  @State private var busy = false
+  private var serverOn: Bool { (s.raw["textRetentionDays"]?.atomic ?? 0) > 0 }
+  var body: some View {
+    Toggle(T("用途和备注 90 天后自动删除", "Delete purpose text and notes after 90 days"), isOn: Binding(get: { on ?? serverOn }, set: { change($0) }))
+      .tint(Brand.accent).disabled(busy).accessibilityIdentifier("settings.textRetention")
+  }
+  private func change(_ v: Bool) {
+    let before = on ?? serverOn; on = v
+    if m.demo != nil { return }   // demo: local only, nothing is sent
+    busy = true
+    Task { @MainActor in
+      defer { busy = false }
+      let ok = ((try? await MainnetSession.authedPostSigningIn("privacy/retention", ["days": v ? 90 : 0]))?.0 ?? 0) == 200
+      if !ok { on = before; m.toast = T("没改成，请稍后再试。", "Couldn't change it. Please try again later.") }
     }
   }
 }

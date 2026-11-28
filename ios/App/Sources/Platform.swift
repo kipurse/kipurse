@@ -83,7 +83,7 @@ enum PromptLog {
 
 enum Notifier {
   static func post(_ a: Approval) {
-    let c = UNMutableNotificationContent(); c.title = "Kipurse · " + a.titleZh; c.body = a.bodyZh + L("（打开 App，用 Face ID 批准）"); c.sound = .default
+    let c = UNMutableNotificationContent(); c.title = "Kipurse · " + T("有一笔请求等你批准", "A request needs your approval"); c.body = T("打开启付查看详情，再用 Face ID 批准。", "Open Kipurse to see the details, then approve with Face ID."); c.sound = .default   // t1406 (decision 191): no details on the lock screen
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: a.id, content: c, trigger: nil))
   }
 }
