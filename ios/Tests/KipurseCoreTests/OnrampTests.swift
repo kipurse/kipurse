@@ -31,6 +31,12 @@ final class OnrampTests: XCTestCase {
     XCTAssertFalse(ApplePayOnramp.allowsMessageOrigin(scheme: "https", host: "evil.example", port: 443))
     XCTAssertFalse(ApplePayOnramp.allowsMessageOrigin(scheme: "https", host: "coinbase.com.evil.example", port: 443))
     XCTAssertFalse(ApplePayOnramp.allowsMessageOrigin(scheme: "https", host: "www.apple.com", port: 443))
+    // t1402 A2: subframes may leave coinbase.com; main frame still may not
+    XCTAssertTrue(ApplePayOnramp.allowsNavigation(URL(string: "https://apple-pay-gateway.apple.com/x"), isMainFrame: false))
+    XCTAssertTrue(ApplePayOnramp.allowsNavigation(URL(string: "https://evil.example/x"), isMainFrame: false))
+    XCTAssertFalse(ApplePayOnramp.allowsNavigation(URL(string: "https://apple-pay-gateway.apple.com/x"), isMainFrame: true))
+    XCTAssertFalse(ApplePayOnramp.allowsNavigation(URL(string: "https://evil.example/x"), isMainFrame: true))
+    XCTAssertTrue(ApplePayOnramp.allowsNavigation(URL(string: "https://pay.coinbase.com/x"), isMainFrame: true))
     XCTAssertEqual(ApplePayOnramp.event(#"{"eventName":"onramp_api.commit_success"}"#), .started)
     XCTAssertEqual(ApplePayOnramp.event(["eventName": "onramp_api.polling_success"]), .done)
     XCTAssertEqual(ApplePayOnramp.event(["eventName": "onramp_api.cancel"]), .canceled)

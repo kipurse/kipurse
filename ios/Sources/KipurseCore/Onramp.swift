@@ -37,8 +37,9 @@ public enum ApplePayOnramp {
     guard let h = host?.lowercased(), !h.isEmpty else { return false }
     return h == "coinbase.com" || h.hasSuffix(".coinbase.com")
   }
-  /// Navigation in the pay WebView: Coinbase https, or about:blank / about:srcdoc (in-page frames). Apple Pay stays on the Coinbase page (user-gesture button); docs do not navigate the WebView to apple.com.
-  public static func allowsNavigation(_ url: URL?) -> Bool {
+  /// Navigation in the pay WebView. t1402 (Claude #10): only the main frame (or a request with no target frame) is limited to Coinbase https / about:blank|srcdoc. Subframes may load other hosts (CAPTCHA, 3DS, Apple Pay session).
+  public static func allowsNavigation(_ url: URL?, isMainFrame: Bool = true) -> Bool {
+    if !isMainFrame { return true }
     guard let url, let scheme = url.scheme?.lowercased() else { return false }
     if scheme == "about" { return url.absoluteString == "about:blank" || url.absoluteString.hasPrefix("about:srcdoc") }
     return scheme == "https" && allowedPayHost(url.host)

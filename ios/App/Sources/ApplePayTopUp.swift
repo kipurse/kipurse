@@ -158,7 +158,9 @@ struct OnrampPayWebView: UIViewRepresentable {
     let onEvent: (ApplePayOnramp.Event) -> Void
     init(_ f: @escaping (ApplePayOnramp.Event) -> Void) { onEvent = f }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-      decisionHandler(ApplePayOnramp.allowsNavigation(navigationAction.request.url) ? .allow : .cancel)
+      // t1402 A2: enforce the allowlist only for the main frame (or a new-window request with no targetFrame). Subframes pass through.
+      let main = navigationAction.targetFrame?.isMainFrame ?? true
+      decisionHandler(ApplePayOnramp.allowsNavigation(navigationAction.request.url, isMainFrame: main) ? .allow : .cancel)
     }
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
       let o = m.frameInfo.securityOrigin

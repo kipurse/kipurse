@@ -24,6 +24,7 @@ final class T1384ApplePayDirectTests: XCTestCase {
     XCTAssertTrue(s.contains("phone/onramp/applepay/")); XCTAssertTrue(s.contains("\"embedded\""))
     XCTAssertTrue(s.contains("ApplePayOnramp.payURL"), "only a Coinbase https pay link is ever loaded")
     XCTAssertTrue(s.contains("navigationDelegate") && s.contains("ApplePayOnramp.allowsNavigation"), "t1401 A2: WebView only navigates to allowed URLs")
+    XCTAssertTrue(s.contains("targetFrame") && s.contains("isMainFrame"), "t1402 A2: allowlist is only for the main frame")
     XCTAssertTrue(s.contains("ApplePayOnramp.allowsMessageOrigin") && s.contains("frameInfo.securityOrigin"), "t1401 A2: cbOnramp origin is checked")
     XCTAssertTrue(s.contains("OnrampChainConfirm.confirmed") && s.contains("OnrampBaseline.read"), "arrival shows only after the phone confirms the USDC on chain")
   }
@@ -50,7 +51,7 @@ final class T1384ApplePayDirectTests: XCTestCase {
     XCTAssertTrue(v.contains("T(\"Apple Pay 充值\", \"Add money with Apple Pay\")"), "the button label stays")
     XCTAssertTrue(v.contains("ApplePayTopUpSheet().environmentObject(m)")); XCTAssertTrue(v.contains("deposit.applepay"))
   }
-  func testVersion114() throws { XCTAssertTrue(try src("project.yml").contains("CURRENT_PROJECT_VERSION: \"114\"")) }
+  func testVersion115() throws { XCTAssertTrue(try src("project.yml").contains("CURRENT_PROJECT_VERSION: \"115\"")) }
   func testOnlyACoinbaseHttpsPayLinkLoads() {
     XCTAssertNotNil(ApplePayOnramp.payURL(["url": "https://pay.coinbase.com/v2/api-onramp/embedded?x=1"]))
     for bad in ["https://evil.example/x", "http://pay.coinbase.com/x", "https://coinbase.com.evil.example/x", "javascript:alert(1)"] { XCTAssertNil(ApplePayOnramp.payURL(["url": bad]), bad) }
