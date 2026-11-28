@@ -32,9 +32,10 @@ test('launcher: /phone/onramp/applepay/embedded needs a phone session and the Co
 
 test('t1388: old guest-checkout routes and the hosted session are closed: 503 "no money moved", never a call into the Apple Pay / Onramp code',()=>{
   const s=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../mainnet/mainnet-owner-launch.mjs'),'utf8');
-  const l=s.split('\n').find(x=>x.includes("p==='/verify/start'||p==='/verify/submit'||p==='/order'"));assert.ok(l);
+  const l=s.split('\n').find(x=>x.includes("p===''||p==='/info'||p==='/verify/start'||p==='/verify/submit'||p==='/order'"));assert.ok(l,'t1397: /info is closed too');assert.ok(!/APAY\.info\(/.test(s),'no route returns masked phone / email');
   assert.match(l,/return j\(503,\{ok:false,error:'applepay_unavailable',noMoneyMoved:true/);
   assert.ok(!/APAY\.(verifyStart|verifySubmit|order)\(/.test(s),'old guest-checkout handlers are not reachable');
   assert.ok(!/ONRAMP\.session\(/.test(s),'hosted session is not reachable');
   const d=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../src/v5/deposit.mjs'),'utf8');assert.ok(!/onramp\.session\(/.test(d)&&!/buy=1/.test(d.replace(/\/\/.*$/mg,'')),'deposit page has no hosted buy');
-  const o=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../src/v5/onramp.mjs'),'utf8');assert.ok(!/defaultPaymentMethod|applePay===true/.test(o),'t1368 hosted Apple Pay parameter is gone');});
+  const o=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../src/v5/onramp.mjs'),'utf8');assert.ok(!/defaultPaymentMethod|applePay===true/.test(o),'t1368 hosted Apple Pay parameter is gone');
+  for(const re of [/verifyStart|verifySubmit/,/maskPhone|maskEmail/,/onrampv:/,/async session\(/,/buyUrl|sessionLimiter/,/maybeInCoinbaseAccount/,/E164|OTP=/])assert.ok(!re.test(o.replace(/\/\/.*$/mg,'')),'t1397 dead code gone: '+re);});
