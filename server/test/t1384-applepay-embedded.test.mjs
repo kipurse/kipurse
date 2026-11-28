@@ -27,7 +27,8 @@ test('embedded order: off by default, bad amount, bad wallet, never a pay link f
 test('launcher: /phone/onramp/applepay/embedded needs a phone session and the Coinbase Verified gate, passes only the session wallet',()=>{
   const s=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../mainnet/mainnet-owner-launch.mjs'),'utf8');
   assert.match(s,/if\(p==='\/embedded'\)\{const g=await PGATE\(R\.owner/);
-  assert.match(s,/p==='\/embedded'\)\{const \[st,o\]=await APAY\.orderEmbedded\(w,\{amount:b\?\.amount,clientIp:ip\}\)/);
+  assert.match(s,/p==='\/embedded'\)\{ONRLIM\?\?=\(await import\(G\+'src\/v5\/onramp\.mjs'\)\)\.sessionLimiter\(\);if\(!ONRLIM\(w\)\)return j\(429,\{ok:false,error:'rate_limited',noMoneyMoved:true/);
+  assert.match(s,/p==='\/embedded'\)\{ONRLIM\?\?=.*const \[st,o\]=await APAY\.orderEmbedded\(w,\{amount:b\?\.amount,clientIp:ip\}\)/);
   assert.match(s,/const w=R\.wallet;/);});
 
 test('t1388: old guest-checkout routes and the hosted session are closed: 503 "no money moved", never a call into the Apple Pay / Onramp code',()=>{
@@ -38,4 +39,4 @@ test('t1388: old guest-checkout routes and the hosted session are closed: 503 "n
   assert.ok(!/ONRAMP\.session\(/.test(s),'hosted session is not reachable');
   const d=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../src/v5/deposit.mjs'),'utf8');assert.ok(!/onramp\.session\(/.test(d)&&!/buy=1/.test(d.replace(/\/\/.*$/mg,'')),'deposit page has no hosted buy');
   const o=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../src/v5/onramp.mjs'),'utf8');assert.ok(!/defaultPaymentMethod|applePay===true/.test(o),'t1368 hosted Apple Pay parameter is gone');
-  for(const re of [/verifyStart|verifySubmit/,/maskPhone|maskEmail/,/onrampv:/,/async session\(/,/buyUrl|sessionLimiter/,/maybeInCoinbaseAccount/,/E164|OTP=/])assert.ok(!re.test(o.replace(/\/\/.*$/mg,'')),'t1397 dead code gone: '+re);});
+  for(const re of [/verifyStart|verifySubmit/,/maskPhone|maskEmail/,/onrampv:/,/async session\(/,/buyUrl/,/maybeInCoinbaseAccount/,/E164|OTP=/])assert.ok(!re.test(o.replace(/\/\/.*$/mg,'')),'t1397 dead code gone: '+re);});

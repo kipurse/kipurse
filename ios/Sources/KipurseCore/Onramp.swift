@@ -29,18 +29,28 @@ public enum OnrampState: Equatable {
   public var isFinal: Bool { switch self { case .arrived, .failed, .wrongDestination: return true; default: return false } }
 }
 
-/// RETIRED in build 113: the app never collects an email or phone number (Coinbase does that on its own page). validPhone/validEmail are kept only so the
-/// older tests keep running; do not wire them back into a screen. payURL/event ARE used by the embedded Apple Pay sheet.
 /// Apple Pay direct (Coinbase Headless Onramp, guest checkout): Coinbase buys and sends straight to this wallet on Base.
+/// t1401 A3: validPhone/validEmail removed (unused; Coinbase collects contact on its own page).
 public enum ApplePayOnramp {
-  public static func validPhone(_ p: String) -> String? {   // US cell in E.164 (+1XXXXXXXXXX); accepts "(415) 555-2671"
-    let d = p.filter(\.isNumber); let n = d.count == 11 && d.hasPrefix("1") ? String(d.dropFirst()) : d
-    guard n.count == 10, let f = n.first, ("2"..."9").contains(f) else { return nil }; return "+1" + n
+  /// t1401 A2: https + coinbase.com / *.coinbase.com. Matches the server payment-link check and Coinbase Headless Onramp docs (pay.coinbase.com).
+  public static func allowedPayHost(_ host: String?) -> Bool {
+    guard let h = host?.lowercased(), !h.isEmpty else { return false }
+    return h == "coinbase.com" || h.hasSuffix(".coinbase.com")
   }
-  public static func validEmail(_ e: String) -> Bool { e.range(of: #"^[^\s@]{1,64}@[^\s@]{1,190}\.[A-Za-z]{2,}$"#, options: .regularExpression) != nil }
+  /// Navigation in the pay WebView: Coinbase https, or about:blank / about:srcdoc (in-page frames). Apple Pay stays on the Coinbase page (user-gesture button); docs do not navigate the WebView to apple.com.
+  public static func allowsNavigation(_ url: URL?) -> Bool {
+    guard let url, let scheme = url.scheme?.lowercased() else { return false }
+    if scheme == "about" { return url.absoluteString == "about:blank" || url.absoluteString.hasPrefix("about:srcdoc") }
+    return scheme == "https" && allowedPayHost(url.host)
+  }
+  /// cbOnramp messages must come from a Coinbase https frame (WKFrameInfo.securityOrigin).
+  public static func allowsMessageOrigin(scheme: String?, host: String?, port: Int = 0) -> Bool {
+    guard (scheme ?? "").lowercased() == "https", allowedPayHost(host) else { return false }
+    return port == 0 || port == 443
+  }
   /// Pay link must be Coinbase https.
   public static func payURL(_ j: [String: Any]?) -> URL? {
-    guard let s = j?["url"] as? String, let u = URL(string: s), u.scheme == "https", let h = u.host, h == "coinbase.com" || h.hasSuffix(".coinbase.com") else { return nil }; return u
+    guard let s = j?["url"] as? String, let u = URL(string: s), allowsNavigation(u), u.scheme == "https" else { return nil }; return u
   }
   /// Events from the Coinbase pay button (window.webkit.messageHandlers.cbOnramp).
   public enum Event: Equatable { case loaded, started, canceled, done, error(String) }

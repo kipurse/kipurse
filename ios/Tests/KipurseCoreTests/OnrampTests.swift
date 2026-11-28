@@ -15,10 +15,22 @@ final class OnrampTests: XCTestCase {
     XCTAssertTrue(OnrampState.arrived(amount: nil, txHash: nil).isFinal); XCTAssertFalse(OnrampState.notSeen.isFinal)
   }
   func testApplePayHelpers() {
-    XCTAssertEqual(ApplePayOnramp.validPhone("(415) 555-2671"), "+14155552671"); XCTAssertEqual(ApplePayOnramp.validPhone("+1 415 555 2671"), "+14155552671")
-    XCTAssertNil(ApplePayOnramp.validPhone("123")); XCTAssertNil(ApplePayOnramp.validPhone("+86 138 0000 0000")); XCTAssertNil(ApplePayOnramp.validPhone("1155552671"))
-    XCTAssertTrue(ApplePayOnramp.validEmail("a@b.co")); XCTAssertFalse(ApplePayOnramp.validEmail("nope"))
     XCTAssertNotNil(ApplePayOnramp.payURL(["url": "https://pay.coinbase.com/v2/api-onramp/apple-pay?x=1"])); XCTAssertNil(ApplePayOnramp.payURL(["url": "https://evil.example/x"])); XCTAssertNil(ApplePayOnramp.payURL(["url": "http://pay.coinbase.com/x"]))
+    // t1401 A2
+    XCTAssertTrue(ApplePayOnramp.allowsNavigation(URL(string: "https://pay.coinbase.com/v2/api-onramp/embedded")))
+    XCTAssertTrue(ApplePayOnramp.allowsNavigation(URL(string: "https://www.coinbase.com/")))
+    XCTAssertTrue(ApplePayOnramp.allowsNavigation(URL(string: "https://coinbase.com")))
+    XCTAssertTrue(ApplePayOnramp.allowsNavigation(URL(string: "about:blank")))
+    XCTAssertTrue(ApplePayOnramp.allowsNavigation(URL(string: "about:srcdoc")))
+    for bad in ["https://evil.example/x", "http://pay.coinbase.com/x", "https://coinbase.com.evil.example/x", "https://www.apple.com/", "https://apple-pay-gateway.apple.com/", "javascript:alert(1)", "about:evil", "data:text/html,x"] {
+      XCTAssertFalse(ApplePayOnramp.allowsNavigation(URL(string: bad)), bad)
+    }
+    XCTAssertTrue(ApplePayOnramp.allowsMessageOrigin(scheme: "https", host: "pay.coinbase.com", port: 443))
+    XCTAssertTrue(ApplePayOnramp.allowsMessageOrigin(scheme: "https", host: "pay.coinbase.com", port: 0))
+    XCTAssertFalse(ApplePayOnramp.allowsMessageOrigin(scheme: "http", host: "pay.coinbase.com", port: 80))
+    XCTAssertFalse(ApplePayOnramp.allowsMessageOrigin(scheme: "https", host: "evil.example", port: 443))
+    XCTAssertFalse(ApplePayOnramp.allowsMessageOrigin(scheme: "https", host: "coinbase.com.evil.example", port: 443))
+    XCTAssertFalse(ApplePayOnramp.allowsMessageOrigin(scheme: "https", host: "www.apple.com", port: 443))
     XCTAssertEqual(ApplePayOnramp.event(#"{"eventName":"onramp_api.commit_success"}"#), .started)
     XCTAssertEqual(ApplePayOnramp.event(["eventName": "onramp_api.polling_success"]), .done)
     XCTAssertEqual(ApplePayOnramp.event(["eventName": "onramp_api.cancel"]), .canceled)

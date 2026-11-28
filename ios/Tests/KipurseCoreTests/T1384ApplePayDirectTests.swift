@@ -23,6 +23,8 @@ final class T1384ApplePayDirectTests: XCTestCase {
     }
     XCTAssertTrue(s.contains("phone/onramp/applepay/")); XCTAssertTrue(s.contains("\"embedded\""))
     XCTAssertTrue(s.contains("ApplePayOnramp.payURL"), "only a Coinbase https pay link is ever loaded")
+    XCTAssertTrue(s.contains("navigationDelegate") && s.contains("ApplePayOnramp.allowsNavigation"), "t1401 A2: WebView only navigates to allowed URLs")
+    XCTAssertTrue(s.contains("ApplePayOnramp.allowsMessageOrigin") && s.contains("frameInfo.securityOrigin"), "t1401 A2: cbOnramp origin is checked")
     XCTAssertTrue(s.contains("OnrampChainConfirm.confirmed") && s.contains("OnrampBaseline.read"), "arrival shows only after the phone confirms the USDC on chain")
   }
   func testNoCoinbaseHoldPathOrCopyAnywhereInTheApp() throws {

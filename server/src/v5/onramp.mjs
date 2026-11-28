@@ -81,3 +81,6 @@ export function createApplePay({env=process.env,fetchFn=globalThis.fetch,jwt,kv,
       if(mode()==='off')return [200,{ok:true,ref,state:'unknown'}];
       const [st,j]=await call('GET',`/platform/v2/onramp/orders/${encodeURIComponent(rec.orderId)}`);if(st>=300)return [200,{ok:true,ref,state:'unknown'}];
       const out=orderState({...(j?.order??j??{}),__wallet:wallet});log('onramp_applepay_status',{wallet:mask(wallet),ref,state:out.state});return [200,{ok:true,ref,...out}];}};}
+/** t1401 S1 (was t864): per-wallet limiter for Apple Pay embedded orders (10 / 10 min). Destination is always the tenant wallet. */
+export function sessionLimiter({max=10,windowMs=10*60e3,now=()=>Date.now()}={}){const m=new Map();
+  return (w)=>{const k=String(w??'').toLowerCase(),t=now(),a=(m.get(k)??[]).filter(x=>t-x<windowMs);if(a.length>=max){m.set(k,a);return false;}a.push(t);m.set(k,a);if(m.size>1000)m.clear();return true;};}

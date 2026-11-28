@@ -149,13 +149,21 @@ struct OnrampPayWebView: UIViewRepresentable {
   func makeCoordinator() -> Coord { Coord(onEvent) }
   func makeUIView(context: Context) -> WKWebView {
     let cfg = WKWebViewConfiguration(); cfg.userContentController.add(context.coordinator, name: "cbOnramp")
-    let w = WKWebView(frame: .zero, configuration: cfg); w.isOpaque = false; w.load(URLRequest(url: url)); return w
+    let w = WKWebView(frame: .zero, configuration: cfg); w.isOpaque = false; w.navigationDelegate = context.coordinator
+    w.load(URLRequest(url: url)); return w
   }
   func updateUIView(_ v: WKWebView, context: Context) {}
   static func dismantleUIView(_ v: WKWebView, coordinator: Coord) { v.configuration.userContentController.removeScriptMessageHandler(forName: "cbOnramp") }
-  final class Coord: NSObject, WKScriptMessageHandler {
+  final class Coord: NSObject, WKScriptMessageHandler, WKNavigationDelegate {  // t1401 A2
     let onEvent: (ApplePayOnramp.Event) -> Void
     init(_ f: @escaping (ApplePayOnramp.Event) -> Void) { onEvent = f }
-    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) { guard m.name == "cbOnramp", let e = ApplePayOnramp.event(m.body) else { return }; DispatchQueue.main.async { self.onEvent(e) } }
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+      decisionHandler(ApplePayOnramp.allowsNavigation(navigationAction.request.url) ? .allow : .cancel)
+    }
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+      let o = m.frameInfo.securityOrigin
+      guard m.name == "cbOnramp", ApplePayOnramp.allowsMessageOrigin(scheme: o.protocol, host: o.host, port: o.port), let e = ApplePayOnramp.event(m.body) else { return }
+      DispatchQueue.main.async { self.onEvent(e) }
+    }
   }
 }
