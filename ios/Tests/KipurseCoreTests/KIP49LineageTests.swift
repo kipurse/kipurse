@@ -6,7 +6,7 @@ import XCTest
 final class KIP49LineageTests: XCTestCase {
   let old = "0x4494ced7f076c523b3da8e013e6706ac4d9d3ae6"
   let oldV = "0xea304e4a74abc3a4cc4ec621452c1e4896c14e27"
-  let new = "0xC34a7Ae3DB32EAb808cC5e7256C291B4A28e7539"
+  let new = "0xc34a7ae3db32eab808cc5e7256c291b4a28e7539"
   let newV = "0x4c12f2c2e7d50c9420cf58e823a012b700cacd1b"
   let prev = "0xef6b64eb64a7f28215b0b97d51a2008458bf0deb"
   let merchant = "0x6c973e00000000000000000000000000000071c9"
