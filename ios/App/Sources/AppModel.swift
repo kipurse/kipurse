@@ -38,7 +38,7 @@ final class AppModel: ObservableObject {
   /// with the same Coinbase account reconnects with a free signature). No Face ID: nothing is moved or signed.
   func signOut() {
     poll?.cancel(); MainnetSession.clear(); SiriCredential.clear(); Operator.setWallet(nil)
-    resetWalletScopedState()   // t1238 / t1266: wallet-scoped memory goes. t1286 (decision 157): the encrypted per-wallet copy (records, AI
+    resetWalletScopedState(keepSafetyCursor: true)   // t1530: the wallet safety limit's saved scan (public chain data) stays, so signing back in is quick. t1238 / t1266: wallet-scoped memory goes. t1286 (decision 157): the encrypted per-wallet copy (records, AI
     // payments) is kept, so signing back in to the SAME wallet shows them at once; another wallet never reads it (own slot + CacheGuard).
     Unbound.forget(); phoneUnbound = false
     let d = UserDefaults.standard; for k in [CoinbaseIdentity.verifiedKey, CoinbaseIdentity.ownerKey] { d.removeObject(forKey: k) }
@@ -65,14 +65,14 @@ final class AppModel: ObservableObject {
     return chainBalancesWallet?.lowercased() == w.lowercased() ? chainBalances : nil
   }
   /// t1266 (fix 8): ONE reset of everything that belongs to the current wallet (sign-out and a followed move both use it).
-  func resetWalletScopedState() {
+  func resetWalletScopedState(keepSafetyCursor: Bool = false) {
     chainBalances = nil; chainBalancesWallet = nil; stray = []
     agreedBalance.reset(); onrampBaseline = nil   // t1279 (R14/R15)
     seenApprovals = []; UserDefaults.standard.removeObject(forKey: "seenApprovals")
     AllowanceStore.shared.resetWalletScoped()   // approvals, overall limits, agents, push hints (kp.pendingPushHints), held Face ID
     AIConnect.pendingAmounts = nil
     SignedLimitsStore.clear()   // t1275 (#2): the limits signed on this phone belong to the wallet we are leaving
-    ChainLedger.forgetAll(); SafetyCaps.forgetAll()   // t1282 (decision 156): a kept scan cursor hid every old movement after signing back in
+    ChainLedger.forgetAll(); if !keepSafetyCursor { SafetyCaps.forgetAll() }   // t1282 (decision 156): a kept scan cursor hid every old movement after signing back in. t1530: only the records cursor is dropped on sign-out; the safety-limit scan (a wallet's public permission) is kept, and still dropped on a wallet move / delete / wipe
     UserDefaults.standard.removeObject(forKey: "kp.pendingPushHints")
   }
   /// Any HTTP answer from the Kipurse server = up; a network failure = down. Never shows the raw system error.
@@ -163,6 +163,9 @@ final class AppModel: ObservableObject {
     #endif
     CoinbaseIdentity.migrate(launchedBefore: UserDefaults.standard.bool(forKey: "kp.launchedBefore"), wallet: Operator.wallet)   // app updates keep a working wallet
     needsIdentity = !CoinbaseIdentity.verified() && !AppModel.assistantDemo && !LaunchFlags.has("-demo")   // t1275 (#6): -demo is Debug only
+    // t1528s7575: the reviewer email sign-in is gone; a session left over from an old build is dropped (no code reads these keys any more)
+    if UserDefaults.standard.bool(forKey: "kp.emailSandbox.active") { for k in ["kp.emailSandbox.active", "kp.emailSandbox.wallet"] { UserDefaults.standard.removeObject(forKey: k) }; signOut() }
+
     if !UserDefaults.standard.bool(forKey: "kp.launchedBefore"), SessionVault.load() == nil, MainnetSession.load() == nil, !PhoneKey.isPresent(), !CommandLine.arguments.contains("-wipeSelfTest"), !AppModel.assistantDemo { Task { await LocalWipe.all(keepPhoneKey: true); UserDefaults.standard.set(true, forKey: "kp.launchedBefore") } } else { UserDefaults.standard.set(true, forKey: "kp.launchedBefore") }   // not logged in = fresh-install state: clear any leftovers (tmp PDF, caches)
     if isMain, !LaunchFlags.has("-demo") { Task { await checkServer() } }   // t821
     if !LaunchFlags.has("-demo"), !needsIdentity, SessionVault.load() != nil || isMain { Task { await resume() } }   // new install: nothing is resolved before Sign in with Coinbase   // open without Face ID: reuse a live session if there is one
@@ -303,6 +306,17 @@ final class AppModel: ObservableObject {
       #endif
       if d == "main-new" { j["ledger"] = []; j["purchases"] = []; j["balance"] = "0"; j["reserve"] = "0"; j["agents"] = []; j["spent"] = ["today": "0", "term": "0"]   // just opened: guide shows 1/3
         j["caps"] = ["single": "5000000", "daily": "50000000", "term": "500000000", "start": "1768435200", "end": "1776305520"] }
+      #if DEBUG
+      if CommandLine.arguments.contains("-kpSiriOn") {   // t1429: one connected Siri row comes from the server record, not a second local row
+        var agents = j["agents"] as? [[String: Any]] ?? []
+        if let i = agents.firstIndex(where: { ($0["id"] as? String)?.lowercased() == "siri" || ($0["kind"] as? String)?.lowercased() == "siri" }) {
+          agents[i]["connected"] = true
+        } else {
+          agents.append(["id": "siri", "name": "Siri", "kind": "siri", "connected": true])
+        }
+        j["agents"] = agents
+      }
+      #endif
     default: break
     }
     let data = try! JSONSerialization.data(withJSONObject: j)
@@ -332,7 +346,7 @@ final class AppModel: ObservableObject {
     ownerPoll?.cancel()
     let sheet = WebSheet(url: url, signing: signing); webSheet = sheet
     ownerPoll = Task { @MainActor [weak self] in
-      for _ in 0..<400 { try? await Task.sleep(nanoseconds: 3_000_000_000); guard let self, !Task.isCancelled else { return }
+      for _ in 0..<OwnerPoll.rounds(signing: signing) { try? await Task.sleep(nanoseconds: OwnerPoll.intervalNs(signing: signing)); guard let self, !Task.isCancelled else { return }   // t1530: the free sign-in page 1 s, money pages 3 s
         if await done(self) { return }
         if self.webSheet?.id != sheet.id && self.authPending == nil { return }   // closed without signing: nothing to wait for
       }
@@ -505,13 +519,22 @@ final class AppModel: ObservableObject {
   /// t1027 / 0A.2 / 0B: cold launch NEVER evaluates Face ID / LAContext. Live read-session if present; else last LedgerCache home; else browseable gate (no Face ID button).
   func resume() async {
     if isMain {
-      if MainnetSession.load() != nil, let s = try? await MainnetSession.state(interactive: false) {
-        state = agreedShown(s); mainNeedsSignIn = false; mainError = nil; siriSync(s); startPolling(); return
-      }
-      if let (_, cached) = LedgerCache.load() {
-        state = cached; mainNeedsSignIn = false; mainError = nil
-        Task { await refresh() }   // quiet refresh; needsSignIn keeps cached state (see refresh)
-        return
+      // t1530: the saved (encrypted, per wallet) home shows at once, session or not; the server read + chain reads run behind it (startPolling
+      // refreshes right away). Nothing is trusted from it for money: pay / withdraw / limit actions do their own checks. No saved home: as before.
+      let saved = LedgerCache.load()
+      switch ColdStart.first(hasSavedHome: saved != nil, hasSession: MainnetSession.load() != nil) {
+      case .savedHome:
+        if let (_, cached) = saved {
+          state = cached.balanceKnown ? cached.withCachedBalance(LastBalance.load(cached.wallet ?? Operator.wallet) ?? cached.balance) : cached
+          mainNeedsSignIn = false; mainError = nil
+          startPolling()   // first round = a refresh now (server state when there is a session, else the chain-only fallback)
+          return
+        }
+      case .waitForServer:
+        if let s = try? await MainnetSession.state(interactive: false) {
+          state = agreedShown(s); mainNeedsSignIn = false; mainError = nil; siriSync(s); startPolling(); return
+        }
+      case .browseGate: break
       }
       mainNeedsSignIn = false   // never block entry with Face ID; MainnetGate / Coinbase / unbound card instead
     } else { await refresh(); startPolling() }
@@ -623,12 +646,13 @@ final class AppModel: ObservableObject {
     }
     // 2) t1278 (A7) / t1282: the chain's caps (one-node find, two-node isValid confirm) win over the server's. A failed read with no
     // earlier value shows "[zh]" instead of "[zh]" forever.
+    // t1530: the read runs on its own (the records scan below and the 5 s approvals polling never wait for it), and while it runs the
+    // last value this phone confirmed on two nodes is shown at once (display only; replaced by this read).
     SafetyCaps.rpc = GasCheck.rpc
-    let capsRead: SafetyCaps.Read = await SafetyCaps.read(account: w)
-    if let cur = state, sameWallet(cur) {
-      let upd = CapsSource.merged(cur, chain: capsRead)
-      if upd.raw != cur.raw { state = upd; LedgerCache.save(upd) }
+    if let cur = state, sameWallet(cur), !CapsSource.hasValue(cur), let last = SafetyCaps.lastKnown(account: w) {
+      let shown = cur.withSafetyCaps(last.caps, start: last.start, end: last.end, source: "memo"); state = shown; LedgerCache.save(shown)
     }
+    readCapsInBackground(wallet: w)
     // 3) t1129: [zh] = every real movement, merged one row per tx, balances recomputed from the live balance.
     // t1282: bounded rounds until the scan reaches the floor block (2026-10-12), each round shown as soon as it is read.
     // Runs on its own (never holds up the 5 s approvals polling); one records scan at a time.
@@ -636,6 +660,36 @@ final class AppModel: ObservableObject {
     guard !ledgerScanning else { return }
     ledgerScanning = true
     Task { @MainActor in defer { ledgerScanning = false }; await ledgerRounds(wallet: w, endingBalance: end) }
+  }
+  private var capsReading = false
+  /// t1530: one wallet-safety-limit chain read at a time, off the refresh cycle (a first read of an old permission can take a few seconds).
+  private func readCapsInBackground(wallet w: String) {
+    guard !capsReading else { return }
+    capsReading = true
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      defer { self.capsReading = false }
+      let capsRead: SafetyCaps.Read = await SafetyCaps.read(account: w)
+      if let cur = self.state, cur.wallet == nil || cur.wallet?.lowercased() == w.lowercased() {
+        let upd = CapsSource.merged(cur, chain: capsRead)
+        if upd.raw != cur.raw { self.state = upd; LedgerCache.save(upd) }
+      }
+    }
+  }
+  /// t1530: before any money / limit action that depends on the wallet safety limit (first connect of an AI, saving the everyday limits),
+  /// the limit is read from the chain again; the number on the page (possibly the saved one) is never what the action trusts.
+  /// Demo has no chain, so it answers with its own sample caps.
+  func confirmedCaps() async -> AILimitGate.Caps {
+    if demo != nil || DemoGuard.active { return (state ?? WalletState(.object([:]))).capRead }
+    let w = CoinbaseIdentity.isAddress(Operator.wallet) ? Operator.wallet : (state?.wallet ?? "")
+    guard CoinbaseIdentity.isAddress(w) else { return .unreadable }
+    SafetyCaps.rpc = GasCheck.rpc
+    let r = await CapsForAction.fresh(account: w)
+    if let cur = state, cur.wallet == nil || cur.wallet?.lowercased() == w.lowercased() {
+      let upd = CapsSource.merged(cur, chain: r)
+      if case .unreadable = r.caps {} else if upd.raw != cur.raw { state = upd; LedgerCache.save(upd) }
+    }
+    return r.caps
   }
   private var ledgerScanning = false
   private func ledgerRounds(wallet w: String, endingBalance end: Int64) async {
@@ -649,21 +703,83 @@ final class AppModel: ObservableObject {
       if ChainLedger.complete(wallet: w) || (round > 0 && ChainLedger.cursor(w)?.oldest == before?.oldest) { break }   // done, or a node limit: resume next refresh
       try? await Task.sleep(nanoseconds: 500_000_000)   // gentle on the free nodes
     }
+    await lineageRounds(wallet: w, endingBalance: end)
+  }
+  /// decision 266 (owner t1558 / t1560): [zh] of the owner's EARLIER wallets, shown together with the current wallet's (labelled "[zh]",
+  /// the move itself as one "[zh]" row). Saved lineage rows are shown at once (local, milliseconds); the chain is read after.
+  private var lineageBusy = false
+  func lineageRounds(wallet w: String, endingBalance end: Int64) async {
+    guard !lineageBusy, isMain, demo == nil,
+          let owner = Operator.ownerAccount ?? UserDefaults.standard.string(forKey: CoinbaseIdentity.ownerKey), CoinbaseIdentity.isAddress(owner) else { return }
+    lineageBusy = true; defer { lineageBusy = false }
+    func sameWallet(_ n: WalletState) -> Bool { n.wallet == nil || n.wallet?.lowercased() == w.lowercased() }
+    if let s = state, sameWallet(s) { MoveLineage.absorbServer(s.raw, owner: owner) }
+    if MoveLineage.cached(owner: owner).filter({ $0.wallet != w.lowercased() }).isEmpty, !lineageDiscovered.contains(owner.lowercased()) {
+      if let found = await MoveLineage.discover(owner: owner, current: w, predicted: WalletVerify.predicted(owner: owner), code: MoveLineage.code) {
+        lineageDiscovered.insert(owner.lowercased())
+        MoveLineage.add(found, owner: owner)
+      }
+    }
+    var lineage = await MoveLineage.ordered(owner: owner, current: w)
+    guard lineage.count > 1 else { return }
+    await fillVaults(owner: owner, lineage: lineage)
+    lineage = await MoveLineage.ordered(owner: owner, current: w)
+    let wallets = lineage.map(\.wallet)
+    func show(_ transfers: [ChainLedger.Transfer]) {
+      guard let now = state, sameWallet(now) else { return }
+      let lr = LineageLedger.rows(transfers: transfers, lineage: wallets, vaults: lineage.map { $0.vault ?? "" }, owner: owner)
+      guard !lr.isEmpty else { return }
+      let merged = LineageLedger.merge(existing: now.raw["ledger"]?.array ?? [], lineage: lr, endingBalance: end)
+      if merged != (now.raw["ledger"]?.array ?? []) { let n = now.withLedger(merged); state = n; LedgerCache.save(n) }
+    }
+    let scanAddrs = wallets + lineage.compactMap(\.vault).filter { !$0.isEmpty }   // wallets + their fee vaults (cache key stays the wallets)
+    show(LineageLedger.loadCache(wallets).transfers)          // saved rows at once
+    if let c = await LineageLedger.scanStep(lineage: scanAddrs, cacheKey: wallets) { show(c.transfers) }
+  }
+  private var lineageDiscovered = Set<String>()
+
+  /// decision 266: learn each earlier wallet's fee vault (read-only eth_call vaultAddress on each suite adapter; kept only if the vault has
+  /// code). Cached in the lineage, so later reads are local.
+  func fillVaults(owner: String, lineage: [MoveLineage.Entry]) async {
+    var known = MoveLineage.cached(owner: owner)
+    var changed = false
+    for e in lineage.dropLast() where (known.first { $0.wallet == e.wallet }?.vault ?? "").isEmpty {
+      guard let pad = ChainLedger.topicAddress(e.wallet) else { continue }
+      for suite in [KipurseSuite.v52, .v53, .v54, .v55, .v55s] {
+        guard let r = try? await ChainRPC.call("eth_call", [["to": suite.adapter, "data": "0x1cb3d314" + String(pad.dropFirst(2))], "latest"], nodes: ChainRPC.nodes), r.count >= 66 else { continue }
+        let v = "0x" + r.suffix(40).lowercased()
+        guard v != "0x" + String(repeating: "0", count: 40), let code = await MoveLineage.code(v), code.count > 2 else { continue }
+        if let i = known.firstIndex(where: { $0.wallet == e.wallet }) { known[i].vault = v } else { known.append(MoveLineage.Entry(wallet: e.wallet, vault: v)) }
+        changed = true
+        break
+      }
+    }
+    if changed { MoveLineage.save(known, owner: owner) }
   }
   /// t1253 (decision 122): after an owner-signed V5.4 -> V5.5 move, switch to the new wallet ONLY when the chain itself confirms it is this owner's
   /// V5.5 wallet holding THIS phone's key (MoveFollow; the server can never swap the address). At most every 10 minutes.
   private var lastMoveCheck: Date?
   func followMove() async {
     if let t = lastMoveCheck, Date().timeIntervalSince(t) < 600 { return }
-    guard !Operator.wallet.isEmpty, KipurseSuite.stored(wallet: Operator.wallet) != .v55,
+    // KIP-49 (decision 252): a stored V5.5 wallet may follow on to v5.5s once it is migrated out (paused + permission revoked); only the newest hop stops.
+    guard !Operator.wallet.isEmpty, KipurseSuite.stored(wallet: Operator.wallet) != .v55s,
           let owner = Operator.ownerAccount ?? UserDefaults.standard.string(forKey: CoinbaseIdentity.ownerKey), CoinbaseIdentity.isAddress(owner),
           let (x, y) = PhoneKey.cachedXY() else { return }   // t1266 (fix 8): cached public key only; never a key lookup that can show Face ID
     lastMoveCheck = Date()
-    guard let nw = await MoveFollow.target(current: Operator.wallet, owner: owner, x: x, y: y) else { return }
-    Operator.setWallet(nw, owner: owner, path: "/t/" + nw.lowercased()); KipurseSuite.remember(.v55, wallet: nw)
+    guard let f = await MoveFollow.follow(current: Operator.wallet, owner: owner, x: x, y: y) else { return }
+    let nw = f.wallet
+    // decision 266 (owner t1558): remember the wallet we move away from (public address) so [zh] can show its history with the new wallet's.
+    if owner.lowercased() == (Operator.ownerAccount ?? owner).lowercased() { MoveLineage.add([MoveLineage.Entry(wallet: Operator.wallet)], owner: owner) }
+    Operator.setWallet(nw, owner: owner, path: "/t/" + nw.lowercased()); KipurseSuite.remember(f.suite, wallet: nw)
     MainnetSession.clear(); LedgerCache.wipe(); resetWalletScopedState(); state = nil   // t1266 (fix 8): nothing of the old wallet is kept
   }
-  func refresh() async {
+  /// t1526-r14 (Claude #111): after every refresh the opening entry is re-read too (a no-op while `OpeningV56.enabled` is false), so money that arrives by any path shows the row without the page reappearing.
+  /// `openingEntry: false` = the caller (the Apple Pay arrival) does its own forced load right after, so this one is skipped (no double read). The load is NOT awaited: pull-to-refresh and the 5 s refresh never wait for it.
+  func refresh(openingEntry: Bool = true) async {
+    await refreshState()
+    if openingEntry, isMain, demo == nil { Task { await OpeningEntryModel.shared.load(force: false) } }
+  }
+  private func refreshState() async {
     guard demo == nil else { return }
     if isMain {
       await followMove()

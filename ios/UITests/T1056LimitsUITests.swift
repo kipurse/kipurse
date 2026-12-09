@@ -7,7 +7,16 @@ final class T1056LimitsUITests: XCTestCase {
     let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
   }
   private func reveal(_ app: XCUIApplication, _ e: XCUIElement) {
-    for _ in 0..<18 where !e.isHittable { app.swipeUp(); usleep(300_000) }   // t1209: let each scroll settle before re-checking
+    // kip49-129: scroll toward the field. The old code only swiped up, so a field that sits ABOVE the viewport (negative y after the previous field's keyboard moved the page) was swiped past and never reached.
+    // Far away: full swipe toward it. Near the edge (under the demo banner / nav bar or the tab bar): a short drag toward the middle.
+    let h = app.windows.firstMatch.frame.height
+    func drag(_ dy: CGFloat) { let m = 0.5; app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: m)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: m + dy))) }
+    for _ in 0..<24 where !e.isHittable {
+      if e.exists, e.frame.minY < -200 { app.swipeDown() }
+      else if e.exists, e.frame.minY < 230 { drag(0.12) }
+      else if e.exists, e.frame.minY < h - 230 { drag(-0.06) }   // on screen but not hittable: nudge a little
+      else { app.swipeUp() }
+      usleep(300_000) }
     var n = 0; while !e.isHittable && n < 6 { usleep(500_000); n += 1 }   // t1209: let scroll / keyboard animation settle under load (max 3 s); same assertion
     XCTAssertTrue(e.isHittable)
   }

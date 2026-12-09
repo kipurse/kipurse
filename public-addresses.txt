@@ -179,3 +179,136 @@
 0xe05a5ae6c938c2bd72da539d971e34e586c6cc03  # seen in server/test/t1213-signer-trust-v54.test.mjs
 0x2aa8da9fc5e86bf482d91ad496cbca9500e561c8  # seen in server/test/t1238-move-seat.test.mjs
 0x5ee0000000000000000000000000000000005ee0  # synthetic test payee (ios/Tests/KipurseCoreTests/T1214V54Tests.swift)
+0xC34a7Ae3DB32EAb808cC5e7256C291B4A28e7539  # synthetic example: v5.5s wallet derived from the synthetic owner 0x4242…a718 (replaces the owner v5.5s wallet in the export, t1568u)
+0xCF7A152c380063aA0FE0B850F5442CC3C6049A79  # synthetic example: v5.5s key seat derived from the synthetic owner 0x4242…a718 (replaces the owner v5.5s seat, t1568u)
+0x4c12f2c2e7D50C9420CF58e823A012B700cAcd1B  # synthetic example: v5.5s vault clone of the synthetic v5.5s wallet 0xC34a…7539 (replaces the owner v5.5s vault, t1568u)
+0x876952c9cf05aCbfcBCDA19d27539eCa748C0E88  # synthetic example: v5.5s seat-wallet derived from the synthetic base account 0xB1B1…B1B1 (OpeningV56 tests)
+0x28b201Bb8E8EeCd001b47476aB2BE84Cdaca7761  # synthetic example: fresh random base account generated on a local fork by new-opening-v55s-fork (kip49-v55s-opening fixture)
+0xbb492612D096c7c317696F6aCE5AEDA3b6d941A9  # synthetic example: v5.5s seat-wallet derived from the synthetic base account 0x28b2…7761 (kip49-v55s-opening fixture)
+0xA310b7873dC87460d07dbAD8F04A00215562035b  # synthetic example: v5.5s vault clone of the synthetic wallet 0xbb49…41A9 (kip49-v55s-opening fixture)
+0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a  # synthetic example: stand-in for the V5.2-adapter chain vault answer (T1531VaultReadTests, t1568u)
+0x6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b  # synthetic example: stand-in AI-payment payee in the lineage fixture (kip49-lineage-cross-268, t1568u)
+0xB885E42469ff21e151199786f0bbe482F960918d  # Kipurse v5.5s adapter (prepared suite constant, CREATE2 via the public deterministic deployer; not a personal wallet)
+0x1de518fAA5BbA3100e57f46B0B29b130462FC171  # Kipurse v5.5s trust (prepared suite constant, CREATE(adapter, 1); not a personal wallet)
+0x12d9E0Df929d1FEC5710E0e9357Ce89a9A089eF0  # Kipurse v5.5s vault factory (prepared suite constant; not a personal wallet)
+0x5A1f2e8eAb467ed0f0A24CC78d2499D6e5872f04  # Kipurse v5.5s vault implementation (prepared suite constant; not a personal wallet)
+0xEf35504F0e3033886e5d35d5712375138EC266FD  # Kipurse v5.5s float implementation (prepared suite constant; not a personal wallet)
+0x32E380236d4b716631473745A664Bc9dCD547763  # Kipurse v5.5s fee controller (prepared suite constant, admin = company Safe; not a personal wallet)
+## Synthetic example addresses listed explicitly (t1568u: no heuristic; only explicit allowlist entries pass the privacy gate)
+0x0000000071727de22e5e9d8baf0edac6f37da032  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in contracts/script/E2EV52.s.sol, contracts/script/E2EX402Sepolia.s.sol +27
+0x1000000000000000000000000000000000000001  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/AllowancesView.swift, ios/App/Sources/AppModel.swift +34
+0x1111111111111111111111111111111111112222  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/AllowancesView.swift, ios/Tests/KipurseCoreTests/t1281-card-details.json.txt
+0x3333333333333333333333333333333333334444  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/AllowancesView.swift, ios/Tests/KipurseCoreTests/t1281-card-details.json.txt
+0x1212121212121212121212121212121212123434  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/AllowancesView.swift, ios/Tests/KipurseCoreTests/T1266PhoneVerifiesTests.swift
+0x2000000000000000000000000000000000000002  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/AppModel.swift, ios/App/Sources/CoinbaseSignIn.swift +27
+0x0000000000000000000000000000000000000001  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/AppModel.swift, ios/Tests/KipurseCoreTests/T1266PhoneVerifiesTests.swift +10
+0x1000000000000000000000000000000000000004  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/AppModel.swift, ios/Tests/KipurseCoreTests/KipurseCoreTests.swift +10
+0x000000000000000000000000000000000000dead  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/AppModel.swift, ios/Tests/KipurseCoreTests/KipurseCoreTests.swift +10
+0x1000000000000000000000000000000000000003  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/AppModel.swift, ios/App/Sources/CoinbaseSignIn.swift +18
+0x1111111111111111111111111111111111111111  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/AppModel.swift, ios/Tests/KipurseCoreTests/KipurseCoreTests.swift +44
+0x2000000000000000000000000000000000000004  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/MainnetViews.swift, ios/Tests/KipurseCoreTests/AssistantDataTests.swift +4
+0x3000000000000000000000000000000000000003  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/PhoneSigner.swift, ios/Tests/KipurseCoreTests/KipurseCoreTests.swift +10
+0x2222222222222222222222222222222222222222  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/App/Sources/SafetyPanel.swift, ios/Tests/KipurseCoreTests/KipurseCoreTests.swift +31
+0x0000000000000000000000000000000000000000  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Sources/KipurseCore/RequestVerify.swift, ios/Tests/KipurseCoreTests/OwnerOpsT1515Tests.swift +53
+0x5a1700000000000000000000000000000000b04d  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/AddressTrustTests.swift
+0x1111000000000000000000000000000000002222  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/AddressTrustTests.swift, server/test/address-trust.test.mjs +1
+0x1000000000000000000000000000000000000009  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/AssistantDataTests.swift, ios/Tests/KipurseCoreTests/KipurseCoreTests.swift +6
+0x9999999999999999999999999999999999999999  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/AssistantDataTests.swift, ios/Tests/KipurseCoreTests/SiriPayParityT1158Tests.swift +6
+0x6c973e00000000000000000000000000000071c9  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/KIP49LineageTests.swift
+0x3333333333333333333333333333333333333333  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/KipurseCoreTests.swift, ios/Tests/KipurseCoreTests/PrinciplesTests.swift +11
+0x4444444444444444444444444444444444444444  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/KipurseCoreTests.swift, ios/Tests/KipurseCoreTests/SiriPayParityT1158Tests.swift +7
+0xb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/OpeningBalanceV56Tests.swift, ios/Tests/KipurseCoreTests/OpeningBatchesV56Tests.swift +1
+0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/OpeningBalanceV56Tests.swift, ios/Tests/KipurseCoreTests/OpeningBatchesV56Tests.swift +1
+0x2121212121212121212121212121212121212121  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/OpeningBalanceV56Tests.swift, ios/Tests/KipurseCoreTests/OpeningBatchesV56Tests.swift +1
+0xf1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/OpeningBalanceV56Tests.swift, ios/Tests/KipurseCoreTests/OpeningBatchesV56Tests.swift +1
+0x4000000000000000000000000000000000000004  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/OwnerOpsT1515Tests.swift, ios/Tests/KipurseCoreTests/PhoneReplaceTests.swift +4
+0x0000000000000000000000000000000000005b5b  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/OwnerOpsT1515Tests.swift, server/test/t1515-owner-ops.test.mjs
+0x6666666666667849c56f2850848ce1c4da65c68b  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/RequestVerifyTests.swift, ios/Tests/KipurseCoreTests/T1097LimitsWalletPaysTests.swift +2
+0x5555555555555555555555555555555555555555  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/SiriPayParityT1158Tests.swift, server/test/fixtures/trust-v52-stored.json +6
+0x00000000000000000000000000000000000000aa  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1170OwnerAskTests.swift, server/test/t1008-no-sponsor.test.mjs +3
+0x00000000000000000000000000000000000000bb  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1170OwnerAskTests.swift, server/test/t1008-no-sponsor.test.mjs +1
+0x1212121212121212121212121212121212121212  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1170OwnerAskTests.swift, ios/Tests/KipurseCoreTests/T1281CardDetailsTests.swift
+0x3434343434343434343434343434343434343434  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1170OwnerAskTests.swift
+0x00000000000000000000000000000000000c0ffe  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1197SuiteTests.swift, server/test/fork/t1185-v53-rehearsal.e2e.mjs +1
+0x0000000000000000000000000000000000000bad  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1214V54Tests.swift, server/test/t1213-signer-trust-v54.test.mjs
+0x1450e1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3b8  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1240OwnerAskSignerTests.swift
+0x1768000000000000000000000000000000e9fb00  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1257TrustFeeHeadroomTests.swift, ios/Tests/KipurseCoreTests/T1258TrustCapsCrossTests.swift +2
+0x9999999999999999999999999999999999993434  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1266PhoneVerifiesTests.swift
+0x5000000000000000000000000000000000000005  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1266PhoneVerifiesTests.swift, server/test/dues-slot.test.mjs
+0x00000000000000000000000000000000000000c5  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1268PhoneTextsCrossTests.swift, server/test/t1268-integration.test.mjs
+0x00000000000000000000000000000000000000a1  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1278SecurityTests.swift, ios/Tests/KipurseCoreTests/T1279Tests.swift +10
+0x00000000000000000000000000000000000000b2  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1278SecurityTests.swift, ios/Tests/KipurseCoreTests/T1279Tests.swift +10
+0x00000000000000000000000000000000000000c3  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1278SecurityTests.swift, server/test/signin.test.mjs +1
+0x00000000000000000000000000000000000012e8  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1278SecurityTests.swift
+0x5555555555555555555555555555555555556666  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1281CardDetailsTests.swift, ios/Tests/KipurseCoreTests/t1281-card-details.json.txt
+0x5eed00000000000000000000000000000000c0a9  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1282ReloginTests.swift
+0x5eed0000000000000000000000000000000000aa  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1282ReloginTests.swift, ios/Tests/KipurseCoreTests/T1530CapsSpeedTests.swift
+0x00000000000000000000000000000000000000ff  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T1282ReloginTests.swift
+0x1000000000000000000000000000000000000002  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T934SecurityTests.swift, server/test/ledger.test.mjs +4
+0x1000000000000000000000000000000000000666  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/T934SecurityTests.swift
+0x00000000000000000000000000000000000bee01  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/UsdcGasT1020Tests.swift, server/test/t1020-usdc-gas.test.mjs +1
+0xabcdefabcdef0123456789abcdefabcdef012345  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/t1268-phone-texts.json.txt, server/scripts/t1268-phone-texts-fixture.mjs
+0x7777777777777777777777777777777777778888  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/t1281-card-details.json.txt
+0xabcd00000000000000000000000000000000e5f6  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/UITests/Batch2UITests.swift
+0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/kit/rescue/rescue.js, server/kit/static/app.js +16
+0x7702000000000000000000000000000000000000  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/kit/rescue/rescue.js, server/kit/static/app.js +17
+0x420000000000000000000000000000000000000f  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/kit/rescue/rescue.js, server/kit/static/app.js +24
+0x4200000000000000000000000000000000000015  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/kit/rescue/rescue.js, server/kit/static/app.js +16
+0x4200000000000000000000000000000000000007  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/kit/rescue/rescue.js, server/kit/static/app.js +16
+0x4200000000000000000000000000000000000014  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/kit/rescue/rescue.js, server/kit/static/app.js +16
+0x4200000000000000000000000000000000000010  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/kit/rescue/rescue.js, server/kit/static/app.js +16
+0x4200000000000000000000000000000000000016  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/kit/rescue/rescue.js, server/kit/static/app.js +16
+0xeeeeeeee14d718c2b47d9923deab1335e144eeee  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/kit/rescue/rescue.js, server/kit/static/app.js +16
+0x4200000000000000000000000000000000000021  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/src/v5/cb-verified.mjs
+0x4200000000000000000000000000000000000006  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/src/v5/deposit.mjs
+0x000011111111111111111111111111111111dead  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/address-trust.test.mjs
+0x000011111111111111111111111111111111deac  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/address-trust.test.mjs
+0x3333000000000000000000000000000000004444  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/address-trust.test.mjs
+0x00110000000000000000000000000000000000aa  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/ap2.test.mjs, server/test/everyday-x402-float.test.mjs +4
+0x00220000000000000000000000000000000000bb  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/ap2.test.mjs, server/test/x402.test.mjs
+0x00000000000000000000000000000000000000e1  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/deposit.test.mjs
+0x6666666666666666666666666666666666666666  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/fixtures/trust-v52-stored.json, server/test/t1120-withdraw-wallet-fee.test.mjs +3
+0x00000000000000000000000000000000b0bb1e55  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/fork/bundler-shim.mjs
+0xd0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/fork/t1515-owner-ops-fork.e2e.mjs
+0x00000000000000000000000000000000000b0b0b  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/fork/t1515-owner-ops-fork.e2e.mjs
+0x00000000000000000000000000000000000c0c0c  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/fork/t1515-owner-ops-fork.e2e.mjs
+0x000000000000000000000000000000000000beef  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/fork/user-erase-fork.e2e.mjs, server/test/fork/x402-sepolia-contracts.e2e.mjs
+0x00000000000000000000000000000000000a5005  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/helpers/v5-fixture.mjs, server/test/t1241-layered-engine.test.mjs
+0x00000000000000000000000000000000000fa017  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/helpers/v5-fixture.mjs, server/test/t1185-ops-per-day.test.mjs +1
+0x000000000000000000000000000000000000f10a  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/helpers/v5-fixture.mjs
+0x00000000000000000000000000000000000071a5  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/helpers/v5-fixture.mjs
+0x0000000000000000000000000000000000000fc1  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/helpers/v5-fixture.mjs
+0x9c5c000000000000000000000000000000000402  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/phone-enroll-page-t905.test.mjs
+0x00330000000000000000000000000000000000cc  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/sanctions.test.mjs
+0x7777777777777777777777777777777777777777  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1086-merged.test.mjs, server/test/t1109-cbv-one-charge.test.mjs +3
+0x8888888888888888888888888888888888888888  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1086-merged.test.mjs, server/test/t1109-cbv-one-charge.test.mjs +3
+0x5150000000000000000000000000000000000001  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1125-limits-wallet-fee-all.test.mjs, server/test/t1251-follow-moved.test.mjs
+0x00000000000000000000000000000000000000c1  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1158-siri-pay-parity.test.mjs
+0x00000000000000000000000000000000000000c2  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1158-siri-pay-parity.test.mjs
+0x00000000000000000000000000000000000000c4  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1158-siri-pay-parity.test.mjs
+0xabc0000000000000000000000000000000000001  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1247-erase-push-onramp.test.mjs, server/test/t1407-push-sync.test.mjs
+0x00000000000000000000000000000000000000f2  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1247-erase-push-onramp.test.mjs
+0x6464000000000000000000000000000000000002  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1251-follow-moved.test.mjs
+0x4494000000000000000000000000000000000003  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1251-follow-moved.test.mjs
+0x100000000000000000000000000000000000000a  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1265-oauth-retired.test.mjs
+0x00000000000000000000000000000000000000a5  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1268-integration.test.mjs
+0x0000000000000000000000000000000000c20001  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1278-c2-paused-reservations.test.mjs
+0x0000000000000000000000000000000000127801  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1278-signed-unbound.test.mjs, server/test/t1279-reaudit.test.mjs
+0x51500000000000000000000000000000000039b6  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1433-sandbox-lock.test.mjs, server/test/t1434-sandbox-d1d2.test.mjs
+0x424200000000000000000000000000000000a718  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1434-sandbox-d1d2.test.mjs
+0xabcdef0123456789abcdef0123456789abcdef01  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1437-onramp-cb-message.test.mjs
+0x00000000000000000000000000000000000000a3  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1515-owner-ops.test.mjs
+0x00000000000000000000000000000000000000a0  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1515-owner-ops.test.mjs
+0x0000000000000000000000000000000000000505  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/t1515-owner-ops.test.mjs
+0x8a3F0c21b4E6d7A9c5B1e2F3a4D5c6B7e8F9A0b1  # synthetic example (obviously made-up DEBUG demo value, no real person), listed explicitly per t1568u; seen in ios/App/Sources/KeyChangeView.swift
+0x1c2D3e4F5a6B7c8D9e0F1a2B3c4D5e6F7a8B9c0D  # synthetic example (obviously made-up DEBUG demo value, no real person), listed explicitly per t1568u; seen in ios/App/Sources/KeyChangeView.swift
+0x00000000000000000000000000000000000a11ce  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/KIPPQAKeyChangeTests.swift, server/test/kip-pqa-*.test.mjs
+0x0000000000000000000000000000000000005157  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/KIPPQAKeyChangeTests.swift, server/test/kip-pqa-*.test.mjs
+0x0000000000000000000000000000000000000b0b  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/KIPPQAKeyChangeTests.swift, server/test/kip-pqa-*.test.mjs
+0x00000000000000000000000000000000000005ea  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/KIPPQAKeyChangeTests.swift, server/test/kip-pqa-*.test.mjs
+0x0000000000000000000000000000000000000abc  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/KIPPQAKeyChangeTests.swift, server/test/kip-pqa-*.test.mjs
+0x0000000000000000000000000000000000000def  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in ios/Tests/KipurseCoreTests/KIPPQAKeyChangeTests.swift, server/test/kip-pqa-*.test.mjs
+0x00e5c00000000000000000000000000000000e5c  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen only in OLD public history (server/test/escrow.test.mjs, removed file)
+0x00000000000000000000000000000000000005d1  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen only in OLD public history (server/test/fork/escrow-sepolia.e2e.mjs, removed file)
+0x1111000000000000000000000000000000000001  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen only in OLD public history (server/test/t864-onramp-send.test.mjs)
+0x12aC413cb96b5F40983869eBA957a0228e6f6773  # THIRD-PARTY merchant payee (not an owner address; decision log 278 item 5), listed explicitly per t1568u; seen only in OLD public history (ios/Tests/KipurseCoreTests/T1214V54Tests.swift, earlier blob)

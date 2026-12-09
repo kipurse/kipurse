@@ -62,7 +62,9 @@ export function createOnboardSponsor({cfg,kv,reg,ethUsd8,lookup,fetchImpl=global
   function dues(wallet){const d=kv.get(DUE(wallet));return d?BigInt(d.owed)-BigInt(d.paid):0n;}
   function addDue(wallet,usdc,reason){if(!wallet||usdc<=0n)return;if(reason==='onboarding_fee'&&(onboardFeeWaived(wallet)||!onboardOn))return;const d=kv.get(DUE(wallet))??{owed:'0',paid:'0',items:[]};kv.put(DUE(wallet),{owed:String(BigInt(d.owed)+usdc),paid:d.paid,items:[...(d.items??[]).slice(-20),{reason,usdc:String(usdc),at:now()}]});}
   function payDue(wallet,usdc){const d=kv.get(DUE(wallet));if(!d||usdc<=0n)return 0n;const open=BigInt(d.owed)-BigInt(d.paid);const take=usdc<open?usdc:open;kv.put(DUE(wallet),{...d,paid:String(BigInt(d.paid)+take)});return take;}
-  const enabled=!!cfg?.url;const LIM=id=>'sponsor:limrec:'+id,FL=o=>'sponsor:firstlimits:'+lc(o);const OWN0=o=>'sponsor:owner:'+lc(o),DAY=()=>'sponsor:day:'+new Date(now()).toISOString().slice(0,10),SEEN=id=>'sponsor:op:'+id;
+  const enabled=!!cfg?.url;const LIM=id=>'sponsor:limrec:'+id,FL=o=>'sponsor:firstlimits:'+lc(o);const OWN0=o=>'sponsor:owner:'+lc(o),DAY=()=>'sponsor:day:'+new Date(now()).toISOString().slice(0,10),SEEN=id=>'sponsor:op:'+id;const DAYO=o=>'sponsor:dayo:'+new Date(now()).toISOString().slice(0,10)+':'+lc(o);const OWNER_DAY_N=5,OWNER_DAY_USD=0.5;   // t1512 M1
+  /** t1512 r2: this owner still has room in its share of today's budget (checked when a wallet-pays batch is registered, so the owner gets the normal "try later" answer before signing, never a paymaster refusal after). */
+  const ownerShareOk=o=>{const od=kv.get(DAYO(o))??{n:0,usd:0};return od.n<OWNER_DAY_N&&od.usd<OWNER_DAY_USD;};
   const log=r=>{try{obs?.log?.('onboard_sponsor',{reason:r});}catch{}};
   const day=()=>kv.get(DAY())??{n:0,usd:0};const isLim=id=>String(id).startsWith(FIRST_LIMITS_PREFIX);const isLw=id=>String(id).startsWith(LIMITS_WALLET_PREFIX);const isUr=id=>String(id).startsWith(RESUME_PREFIX);const isDv=id=>String(id).startsWith(DEPLOY_V53_PREFIX);const isDv4=id=>String(id).startsWith(DEPLOY_V54_PREFIX);const isMg=id=>String(id).startsWith(MIGRATE_V54_PREFIX);const isV55=id=>!!v55Open&&String(id).startsWith(V55_PREFIX);/* t1250: V5.5 deploy / move, only while the V5.5 pages are on (v55Open set) */const isWd=id=>String(id).startsWith(WITHDRAW_PREFIX)||String(id).startsWith(ENROLL_PREFIX)||isLw(id)||isUr(id)||isDv(id)||isDv4(id)||isMg(id)||isV55(id);const isPe=id=>String(id).startsWith(ENROLL_PREFIX);const isUg=id=>String(id).startsWith(USDC_GAS_PREFIX);const WDR=id=>'sponsor:wdrec:'+id;
   const OWN=(o,id)=>id!==undefined&&(isWd(id)||isUg(id))?'sponsor:wdown:'+id:id!==undefined&&isLim(id)?FL(o):OWN0(o);
@@ -71,17 +73,17 @@ export function createOnboardSponsor({cfg,kv,reg,ethUsd8,lookup,fetchImpl=global
   /** Wallet-pays withdraw possible right now (sponsor on, daily caps not used up)? Not once-per-owner: every withdraw repays itself. */
   function withdrawAvailable(){if(!enabled)return false;if(usdcGas)return true;const d=day();return d.n<cfg.maxPerDay&&d.usd<cfg.maxUsdPerDay;}
   /** Register the exact prepared withdraw batch. reimburse = USDC (6 dp) the batch pays to the fee address. Returns sponsor id or null. */
-  function registerWithdraw(planId,{owner,wallet,calls,reimburse}){if(!withdrawAvailable())return null;const id=WITHDRAW_PREFIX+String(planId);
+  function registerWithdraw(planId,{owner,wallet,calls,reimburse}){if(!withdrawAvailable()||!ownerShareOk(owner))return null;const id=WITHDRAW_PREFIX+String(planId);
     kv.put(WDR(id),{state:'prepared',kind:'withdraw',owner:getAddress(owner),expect:getAddress(owner),wallet:getAddress(wallet),allowed:[getAddress(wallet)],callsHash:callsHash(calls),reimburse:String(BigInt(reimburse))},2*3600e3);return id;}
   /** t906: register the exact enrollment batch (owner's Base Account only signs; reimburse = fee the batch pays the fee address). Same caps. */
-  function registerEnroll(enrollId,{owner,wallet,calls,reimburse}){if(!withdrawAvailable())return null;const id=ENROLL_PREFIX+String(enrollId);
+  function registerEnroll(enrollId,{owner,wallet,calls,reimburse}){if(!withdrawAvailable()||!ownerShareOk(owner))return null;const id=ENROLL_PREFIX+String(enrollId);
     kv.put(WDR(id),{state:'prepared',kind:'phone_enroll',owner:getAddress(owner),expect:getAddress(owner),wallet:getAddress(wallet),allowed:[getAddress(wallet),'0x4e59b44847b379578588920cA78FbF26c0B4956C'],callsHash:callsHash(calls),reimburse:String(BigInt(reimburse))},2*3600e3);return id;}
   /** t1123: register the exact later-limits-change batch (owner's Base Account only signs; every call goes to the wallet itself;
    *  reimburse = fee the batch pays the fixed fee address). Same caps as withdraw. */
-  function registerLimitsWallet(planId,{owner,wallet,calls,reimburse}){if(!withdrawAvailable())return null;const id=LIMITS_WALLET_PREFIX+String(planId);
+  function registerLimitsWallet(planId,{owner,wallet,calls,reimburse}){if(!withdrawAvailable()||!ownerShareOk(owner))return null;const id=LIMITS_WALLET_PREFIX+String(planId);
     kv.put(WDR(id),{state:'prepared',kind:'limits_wallet',owner:getAddress(owner),expect:getAddress(owner),wallet:getAddress(wallet),allowed:[getAddress(wallet)],callsHash:callsHash(calls),reimburse:String(BigInt(reimburse))},2*3600e3);return id;}
   /** t1139: register the exact resume batch (fee leg + wallet.execute(trust, setPaused(false))); every call goes to the wallet itself. */
-  function registerResume(planId,{owner,wallet,calls,reimburse}){if(!withdrawAvailable())return null;const id=RESUME_PREFIX+String(planId);
+  function registerResume(planId,{owner,wallet,calls,reimburse}){if(!withdrawAvailable()||!ownerShareOk(owner))return null;const id=RESUME_PREFIX+String(planId);
     kv.put(WDR(id),{state:'prepared',kind:'resume_wallet',owner:getAddress(owner),expect:getAddress(owner),wallet:getAddress(wallet),allowed:[getAddress(wallet)],callsHash:callsHash(calls),reimburse:String(BigInt(reimburse))},2*3600e3);return id;}
   /** t1187: register the exact V5.3 deploy batch (owner's Base Account signs; targets: the deployer + USDC fee leg only). Same day caps. */
   function registerDeployV53(planId,{owner,calls,reimburse,step,realGas}){if(!withdrawAvailable()||usdcGas)return null;const id=DEPLOY_V53_PREFIX+String(planId);
@@ -137,14 +139,19 @@ export function createOnboardSponsor({cfg,kv,reg,ethUsd8,lookup,fetchImpl=global
     // final data: cost check + caps + reservation (counted once per onboarding id)
     const g=['callGasLimit','verificationGasLimit','preVerificationGas','paymasterVerificationGasLimit','paymasterPostOpGasLimit'].reduce((a,k)=>a+BigInt(op[k]??0),0n)+100000n;
     const fee=BigInt(op.maxFeePerGas??0);if(fee<=0n)return 'gas_price';const usd=Number(g*fee*BigInt(await ethUsd8())/10n**18n)/1e8;
+    const usdDay=usd;   /* t1512 r2 (grok #62 M1): the day budget is charged the declared worst case, exactly as before t1512 (a live-price clamp under-counted) */
     if(usd>(isDv(id)?Math.max(cfg.maxUsdPerOp,DEPLOY_V53_MAX_USD_PER_OP):isDv4(id)?Math.max(cfg.maxUsdPerOp,DEPLOY_V54_MAX_USD_PER_OP):isMg(id)?Math.max(cfg.maxUsdPerOp,MIGRATE_V54_MAX_USD_PER_OP):isV55(id)?Math.max(cfg.maxUsdPerOp,V55_MAX_USD_PER_OP):cfg.maxUsdPerOp))return 'op_cap';
     // t758: no 'underpaid' check here: `usd` is the WORST case (all gas limits x maxFeePerGas, incl. Base L1 data in preVerificationGas), many times the real
     // cost, so it refused every real withdraw. The wallet repays the quoted real cost in USDC; Kipurse's exposure stays bounded by op_cap + day caps (unchanged).
     if(isWd(id)&&gasPrice){let gp=null;try{gp=BigInt(await gasPrice());}catch{}if(gp===null)return 'gas_price';
       const real=Number((isDv(id)?BigInt(o.realGas??DEPLOY_V53_REAL_GAS)*gp*11n/10n:isDv4(id)||isMg(id)||isV55(id)?BigInt(o.realGas)*gp*11n/10n:isPe(id)?ENROLL_REAL_GAS*gp:WITHDRAW_REAL_GAS*gp*11n/10n)*BigInt(await ethUsd8())/10n**18n)/1e8;   // enroll fee = UPGRADE_GAS x price + L1 allowance, at cost   // sane real cost now (+10%), not the worst case
       if(BigInt(Math.ceil(real*1e6))>BigInt(o.reimburse??0))return 'underpaid';}
-    if(kv.get(SEEN(id))===undefined){const d=day();if(d.n+1>cfg.maxPerDay||d.usd+usd>cfg.maxUsdPerDay)return 'day_cap';
-      kv.put(DAY(),{n:d.n+1,usd:d.usd+usd},2*86400e3);kv.put(SEEN(id),{usd},2*86400e3);}
+    if(kv.get(SEEN(id))===undefined){const d=day();if(d.n+1>cfg.maxPerDay||d.usd+usdDay>cfg.maxUsdPerDay)return 'day_cap';
+      /* t1512 M1: one owner can use at most OWNER_DAY_N ops / OWNER_DAY_USD of the shared day budget, so plans prepared for one wallet
+         (the prepare routes are open by design: the Base Account signature is the auth) can no longer use up every wallet's day. The global
+         day caps are unchanged and still always counted. */
+      const od=kv.get(DAYO(o.owner))??{n:0,usd:0};if(od.n+1>OWNER_DAY_N||od.usd+usdDay>OWNER_DAY_USD)return 'owner_day_cap';
+      kv.put(DAY(),{n:d.n+1,usd:d.usd+usdDay},2*86400e3);kv.put(DAYO(o.owner),{n:od.n+1,usd:od.usd+usdDay},2*86400e3);kv.put(SEEN(id),{usd:usdDay},2*86400e3);}
     kv.put(OWN(o.owner,id),{state:'reserved',id,at:now()});return null;}
   /** Called after the onboarding is confirmed on chain: the owner can never be sponsored again. */
   function markDone(id,owner,wallet){if(!enabled)return;const s=kv.get(OWN(owner));if(s?.state==='reserved'&&s.id===id){kv.put(OWN(owner),{state:'done',at:now()});

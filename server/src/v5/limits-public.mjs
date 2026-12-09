@@ -99,9 +99,23 @@ export function createPublicLimits({plan,confirm,current,script,base,sponsor=()=
   // t147 (decision 147): the third-party ERC-20 paymaster (Pimlico) proxy /owner/limits/paymaster is removed; that path now answers 404 like any unknown path.
   const prepared=new Map(),hits=new Map(),done=new Map();let pend=null;const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const result=(pl,r)=>{const pm=pl?.permission??{},po=pl?.policy??{};return {ok:true,permissionHash:r.permissionHash,single:String(po.single??''),daily:String(po.daily??''),term:String(po.term??''),start:String(pm.start??''),end:String(pm.end??'')};};
-  const finish=async id=>{const e=prepared.get(id);if(!e)return done.get(id)??null;const r=await confirm(e.plan.raw);if(!r?.valid)return null;try{onConfirmed({sponsored:!!e.pm&&!e.feeFrom,owner:e.plan.owner});}catch{}const out=result(e.plan.raw,r);done.set(id,out);prepared.delete(id);if(pend?.id===id)pend=null;return out;};
+  const finish=async id=>{const e=getE(id);if(!e)return done.get(id)??null;const r=await confirm(e.plan.raw);if(!r?.valid)return null;try{onConfirmed({sponsored:!!e.pm&&!e.feeFrom,owner:e.plan.owner});}catch{}const out=result(e.plan.raw,r);done.set(id,out);prepared.delete(id);if(pend?.id===id)pend=null;return out;};
   const limited=(ip,max=20)=>{const n=now(),h=hits.get(ip)??[0,n];if(n-h[1]>60000){h[0]=0;h[1]=n;}h[0]++;hits.set(ip,h);return h[0]>max;};
-  const gc=()=>{for(const [k,v] of prepared)if(!v.submittedAt&&now()-v.at>900000)prepared.delete(k);if(done.size>50)done.clear();};
+  const gc=()=>{for(const [k,v] of prepared){if(!v.submittedAt&&now()-v.at>900000)prepared.delete(k);
+      /* t1512 H2 (decision 223): a submitted plan is dropped 30 min after it was submitted (same window the app shows "change in progress");
+         before that one last on-chain check, so a change that did land still updates the stored permission. */
+      else if(v.submittedAt&&now()-v.submittedAt>SUBMITTED_KEEP_MS){prepared.delete(k);finishLate(k,v);}}
+    if(done.size>50)done.clear();};
+  const SUBMITTED_KEEP_MS=1800000,MAX_OPEN=50,MAX_SUBMITTED=50;
+  const finishLate=(id,e)=>{(async()=>{try{const r=await confirm(e.plan.raw);if(r?.valid){try{onConfirmed({sponsored:!!e.pm&&!e.feeFrom,owner:e.plan.owner});}catch{}done.set(id,result(e.plan.raw,r));}}catch{}})();};
+  /** t1512 H2: room for one more plan. Unsubmitted plans: when full, the OLDEST unsubmitted plan is dropped instead of refusing the owner
+   *  (a stranger can no longer fill the table and lock the owner out). Submitted plans have their own cap and the 30-min expiry above. */
+  const makeRoom=()=>{const open=[...prepared].filter(([,v])=>!v.submittedAt);if(open.length<MAX_OPEN)return;let o=open[0];for(const x of open)if(x[1].at<o[1].at)o=x;prepared.delete(o[0]);bury(o[0],o[1]);};
+  /* t1512 r2 (grok #62 H2): a plan pushed out of the table may be the one the owner is signing right now; it goes to a bounded tombstone
+     (TOMB_MAX entries, TOMB_MS) and is restored by id on prepare{plan} / submitted / confirm, so a change the owner signed is always recorded. */
+  const tomb=new Map(),TOMB_MAX=2000,TOMB_MS=1800000;
+  const bury=(id,v)=>{tomb.set(id,{...v,buriedAt:now()});for(const [k,t] of tomb){if(tomb.size<=TOMB_MAX&&now()-t.buriedAt<TOMB_MS)break;tomb.delete(k);}};
+  const getE=id=>{const e=prepared.get(id);if(e)return e;const t=tomb.get(id);if(!t)return undefined;tomb.delete(id);if(now()-t.buriedAt>=TOMB_MS)return undefined;const {buriedAt,...v}=t;prepared.set(id,v);return v;};
   const shell=(inner,nonce,data,lang='zh')=>`<!doctype html><html lang=${lang}><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>${X(lang)('修改上限','Change limits')}</title>
 <style>:root{--a:#5B4CF0;--bg:#F2F2F7;--card:#fff;--t:#111;--s:#6b6b78;color-scheme:light dark}@media(prefers-color-scheme:dark){:root{--a:#8B7CFF;--bg:#000;--card:#1c1c1e;--t:#f5f5f7;--s:#9a9aa5}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:17px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.w{max-width:460px;margin:0 auto;padding:24px 20px 40px}
@@ -134,13 +148,13 @@ export function createPublicLimits({plan,confirm,current,script,base,sponsor=()=
     if(req.method!=='POST'){json(405,{error:'method'});return true;}
     const b=await readBody(req);gc();
     try{
-      if(p==='/owner/limits/prepare'&&b.plan){const id=String(b.plan),e=prepared.get(id);if(!e||e.submittedAt){json(404,{error:'unknown_plan'});return true;}
+      if(p==='/owner/limits/prepare'&&b.plan){const id=String(b.plan),e=getE(id);if(!e||e.submittedAt){json(404,{error:'unknown_plan'});return true;}
           // the app already decoded and checked THIS plan on the phone; the page signs exactly it (no new plan)
           const extra=e.feeFrom===LIMITS_WALLET_FEE_FROM?{feeFrom:e.feeFrom,wallet:e.plan.wallet,from:e.plan.owner,sponsored:false,...(e.feeTo?{feeTo:e.feeTo}:{})}:{};
           json(200,{id,owner:e.plan.owner,chainId:e.plan.chainId,human:e.plan.human,labels:e.plan.labels,calls:e.plan.calls,pm:e.pm??null,sponsored:!!e.pm,fee:e.fee??null,gasToken:'USDC',...extra});return true;}
       if(p==='/owner/limits/prepare'){/* t1281: optional stranger limits, atomic like single/daily; absent = older app (legacy formula) */const at=v=>v===undefined||v===null||v===''?undefined:/^\d{1,13}$/.test(String(v))?usd(String(v)):'x';
         const c=checkLimits({single:usd(String(b.single??'0')||'0'),daily:usd(String(b.daily??'0')||'0'),term:usd(String(b.term??'0')||'0'),days:b.days??undefined,opsPerDay:b.opsPerDay??undefined,openSingle:at(b.openSingle),openDaily:at(b.openDaily)});
-        if(c.error){json(400,{...c,detail:{zh:zhOnly(c.detail),en:en(c.detail)??'Please check the numbers.'}});return true;}if(prepared.size>50){json(429,{error:'slow_down'});return true;}
+        if(c.error){json(400,{...c,detail:{zh:zhOnly(c.detail),en:en(c.detail)??'Please check the numbers.'}});return true;}makeRoom();
         let pl=await plan(c);const id=randomBytes(16).toString('hex');
         if(pl?.fromWallet){let f=null;try{f=await fee(pl);}catch{f=null;}
           // t1123 (decision 63): fee from the Kipurse wallet's USDC in the SAME batch, t752 withdraw shape. Sent FROM the owner's Base Account
@@ -173,8 +187,9 @@ export function createPublicLimits({plan,confirm,current,script,base,sponsor=()=
         if(g.route==='usdc'&&refund&&f?.walletPays){pl={...pl,calls:[...pl.calls,refund(f.usdc)]};}
         prepared.set(id,{plan:pl,at:now(),choice:c,pm,fee:feeOut});
         json(200,{id,owner:pl.owner,chainId:pl.chainId,human:pl.human,labels:pl.labels,calls:pl.calls,pm,sponsored:!!pm,fee:feeOut,gasToken:'USDC'});return true;}
-      if(p==='/owner/limits/confirm'){const id=String(b.id??'');if(!prepared.has(id)&&!done.has(id)){json(404,{error:'unknown_plan'});return true;}const r=await finish(id);json(200,r??{ok:false});return true;}
-      if(p==='/owner/limits/submitted'){const id=String(b.id??''),e=prepared.get(id);if(!e){json(200,{ok:!!done.get(id)});return true;}if(e.submittedAt){json(200,{ok:true});return true;}
+      if(p==='/owner/limits/confirm'){const id=String(b.id??'');if(!getE(id)&&!done.has(id)){json(404,{error:'unknown_plan'});return true;}const r=await finish(id);json(200,r??{ok:false});return true;}
+      if(p==='/owner/limits/submitted'){const id=String(b.id??''),e=getE(id);if(!e){json(200,{ok:!!done.get(id)});return true;}if(e.submittedAt){json(200,{ok:true});return true;}
+        {const sub=[...prepared].filter(([,v])=>v.submittedAt);if(sub.length>=MAX_SUBMITTED){let o=sub[0];for(const x of sub)if(x[1].submittedAt<o[1].submittedAt)o=x;prepared.delete(o[0]);finishLate(o[0],o[1]);}}   // t1512 H2: never refuse a real submit (its poll keeps the stored permission right); drop the oldest submitted plan after one last chain check
         e.submittedAt=now();e.at=now();const c=e.choice??{};pend={id,since:Math.floor(now()/1000),single:String(c.single??''),daily:String(c.daily??''),term:String(c.term??''),days:c.days??null,failed:false};
         (async()=>{for(let i=0;i<pollTries;i++){await sleep(pollMs);try{if(await finish(id))return;}catch{}}if(pend?.id===id)pend.failed=true;})();json(200,{ok:true});return true;}
       json(404,{error:'not_found'});return true;
@@ -183,5 +198,5 @@ export function createPublicLimits({plan,confirm,current,script,base,sponsor=()=
   const pending=()=>pend&&(now()/1000-pend.since<1800)?{...pend}:null;
   // delete-everything: forget finished-change history and the progress banner. In-flight prepared plans are KEPT: a change the owner
   // already signed must still update the stored permission when Base confirms it (otherwise payments would use a revoked permission).
-  const forget=()=>{done.clear();pend=null;hits.clear();};
+  const forget=()=>{done.clear();pend=null;hits.clear();};   // in-flight plans (incl. the tombstone) are kept, as above
   return {handle,pending,forget,url:q=>`${base()}/owner/limits?${new URLSearchParams(q)}`};}

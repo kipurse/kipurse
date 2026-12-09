@@ -70,8 +70,15 @@ export function pinnedFetch(pin,{maxBodyBytes=FETCH_LIMITS.maxBodyBytes,timeoutM
 const NATIVE_FETCH=globalThis.fetch;
 /** fetch wrapper: guard + no redirects. allowLocal: the test-only http://127.0.0.1 merchant (cfg.allowHttpMerchantForTests).
  *  t1275: with the platform fetch (production), the request is sent by pinnedFetch to the address just vetted (pin overrides for tests). */
+/** Same refusal as pinnedFetch: a 3xx + Location is not followed. Injected test fetch often ignores redirect:"error" and returns the 302; this makes the mock match production. */
+export function refuseRedirectResponse(r,opts={}){
+  if(!r||opts.redirect==='manual')return r;
+  const st=Number(r.status);let loc=null;try{loc=r.headers?.get?.('location')??r.headers?.location??r.headers?.Location??null;}catch{}
+  if(st>=300&&st<400&&loc)throw new TypeError('fetch failed: redirect refused');
+  return r;}
 export function guardFetch(f,{allowLocal=false,resolve,pin,timeoutMs=FETCH_LIMITS.timeoutMs}={}){const pinOn=pin??(f===NATIVE_FETCH?pinnedFetch:null);return async(url,opts0={})=>{const u=new URL(String(url));
   const opts={...opts0,signal:opts0.signal??AbortSignal.timeout(timeoutMs)};/* t1278 S5: default deadline for every guarded request */
-  const local=['127.0.0.1','localhost'].includes(u.hostname)&&allowLocal;if(local)return f(u.toString(),{...opts,redirect:'error'});
+  const local=['127.0.0.1','localhost'].includes(u.hostname)&&allowLocal;
+  if(local)return refuseRedirectResponse(await f(u.toString(),{...opts,redirect:'error'}),opts);
   const v=await vetUrl(u,{resolve});if(pinOn)return pinOn(v.addrs[0])(v.u.toString(),{...opts,redirect:'error'});
-  return f(v.u.toString(),{...opts,redirect:'error'});};}
+  return refuseRedirectResponse(await f(v.u.toString(),{...opts,redirect:'error'}),opts);};}

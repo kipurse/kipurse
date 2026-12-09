@@ -3,7 +3,7 @@ import UIKit
 
 /// t991 UI FREEZE: approved reference screenshots for every main screen, zh/en × light/dark, on one fixed device (iPhone 18 Pro).
 /// Any visual drift beyond the tolerance fails. References: Kipurse/UISnapshots/<name>.png (read from the source tree).
-/// Re-approve ONLY after the owner signs off a design change: run with TEST_RUNNER_KPSNAP_RECORD=1 and update ~/t968/UI_SPEC.md.
+/// Re-approve ONLY after the owner signs off a design change: run with TEST_RUNNER_KPSNAP_RECORD=1 and update the UI spec.
 final class UISnapshotUITests: XCTestCase {
   static let refDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("UISnapshots")
   var app: XCUIApplication!

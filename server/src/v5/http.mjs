@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Kipurse agent HTTP interface over the V5 engine. Idempotency-Key REQUIRED on paying POSTs. Auth as in V4.
-import {createServer} from 'node:http';import {resolveAgent} from '../v4/agents.mjs';import {forAI} from './usdc-out.mjs';import {createAskFlow} from './owner-ask.mjs';
+import {createServer} from 'node:http';import {resolveAgent} from '../v4/agents.mjs';import {forAI} from './usdc-out.mjs';import {createAskFlow} from './owner-ask.mjs';import {httpStatusForEngineResult,notPurchasedResult,stampPurchaseFlag} from './page-response.mjs';
 // t1166 (decision 80, permanent): the /v1 agent API answers AIs: amounts are decimal USDC + Display, base units only in *Atomic.
 const send=(res,code,obj)=>{res.writeHead(code,{'content-type':'application/json'});res.end(JSON.stringify(forAI(obj),(k,v)=>typeof v==='bigint'?v.toString():v));};
 /** t1278 S12: agent ids the server itself uses for the owner's own (Face ID) paths; never an AI's id */
@@ -73,7 +73,14 @@ export function createV5HttpServer(engine,{agentTokens,agents}={}){
         /* t1278 S10: /v1/maintenance/collect-fees removed from the agent API (operator / keeper only) */
         default:return send(res,404,{error:'not_found'});
       }
-      send(res,out.state==='rejected'?(out.reason?.startsWith('idempotency')?409:422):200,out);
+      /* t1490 G0d: a payment route (pay / pay-any) that got a free resource is not a completed purchase. /v1/fetch keeps no_payment_needed. */
+      if(out&&out.state==='no_payment_needed'&&(url.pathname==='/v1/pay-any'||url.pathname==='/v1/pay'))out=notPurchasedResult({state:'free_content_not_a_purchase',reason:'free_content_not_a_purchase',status:out.status});
+      if(out)out=stampPurchaseFlag(out);
+      /* t1490 G0b: HTTP 200 = a resource or a payment answer was delivered (paid / no_payment_needed / in-progress).
+         HTTP 422 = nothing was purchased (HTML page, redirect, 4xx/5xx, checkout JSON that needs the user to pay) or a policy refusal.
+         HTTP 409 = idempotency key reused with a different request. The JSON body always includes purchased/nothingPaid/state when those apply.
+         Older clients that treated every /v1/fetch 200 as "got the content" must now also read purchased===false or HTTP 422. */
+      send(res,httpStatusForEngineResult(out),out);
     }catch(e){send(res,500,{error:'internal_error',...(typeof e?.code==='string'?{code:e.code}:{})});}/* t1278 S6: error code only, never the raw message */
   });
 }

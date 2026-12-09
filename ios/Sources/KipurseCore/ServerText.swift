@@ -64,10 +64,53 @@ public enum ServerText {
   }
   /// Machine code from a gateway JSON body. The headline classifier reads this; it is not shown by itself.
   public static let errorCodeKey = "kipurse.errorCode"
-  /// Error to throw from an HTTP answer: never carries the server's English "detail".
+  /// Error to throw from an HTTP answer: prefer the server's already-localized "message" (t1436 / decision 209); never the English "detail".
   public static func error(_ j: [String: Any], status: Int, domain: String = "kipurse") -> NSError {
-    var info: [String: Any] = [NSLocalizedDescriptionKey: text(code: j["error"] as? String, status: status)]
+    var info: [String: Any] = [NSLocalizedDescriptionKey: message(from: j) ?? text(code: j["error"] as? String, status: status)]
     if let c = j["error"] as? String { let t = c.trimmingCharacters(in: .whitespaces); if !t.isEmpty { info[errorCodeKey] = t } }
     return NSError(domain: domain, code: status, userInfo: info)
+  }
+  /// Server-picked language in JSON `message` (x-kp-lang). Empty or missing → nil.
+  public static func message(from j: [String: Any]) -> String? {
+    guard let m = j["message"] as? String else { return nil }
+    let t = m.trimmingCharacters(in: .whitespacesAndNewlines)
+    return t.isEmpty ? nil : t
+  }
+  public static var connectText: String { T("暂时连不上，请稍后再试。", "Can't connect right now. Please try again.") }
+  public static let connectFailureKey = "kipurse.connectFailure"
+  /// t1507 (Claude L-2): keeps the original error as NSUnderlyingErrorKey so callers can still tell a cancel from a real transport failure.
+  public static func connectFailure(status: Int = 0, domain: String = "kipurse", underlying: Error? = nil) -> NSError {
+    var info: [String: Any] = [NSLocalizedDescriptionKey: connectText, connectFailureKey: true]
+    if let underlying { info[NSUnderlyingErrorKey] = underlying as NSError }
+    return NSError(domain: domain, code: status, userInfo: info)
+  }
+  /// t1507 (Claude L-2): a request the app itself cancelled (screen gone, task cancelled). Never "can't connect", never the rescue banner.
+  public static func isCancel(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    let n = error as NSError
+    if n.domain == NSURLErrorDomain && n.code == NSURLErrorCancelled { return true }
+    if let u = n.userInfo[NSUnderlyingErrorKey] as? NSError, u !== n { return isCancel(u) }
+    return false
+  }
+  /// t1437 / decision 210: true for our wrapped connectFailure (and any domain we stamped).
+  public static func isConnectFailure(_ error: Error) -> Bool {
+    (error as NSError).userInfo[connectFailureKey] as? Bool == true
+  }
+  /// Real transport / timeout / offline. Not a cancelled request, and not an HTTP JSON error.
+  /// t1507 (Claude L-2): a wrapped connectFailure counts only with no HTTP answer at all (status 0) or a non-JSON 5xx (Cloudflare 502/530 = our server unreachable);
+  /// a non-JSON 4xx (403 / 404) is the server answering, so no rescue banner. Cancels never count.
+  public static func isTransportFailure(_ error: Error) -> Bool {
+    if isCancel(error) { return false }
+    let n = error as NSError
+    if isConnectFailure(error) { return n.code == 0 || n.code >= 500 }
+    return n.domain == NSURLErrorDomain
+  }
+  /// HTTP ≥400: show localized JSON message (or a known error code); generic connect text only for non-JSON / empty bodies.
+  public static func httpFailure(data: Data, status: Int, domain: String = "kipurse") -> NSError {
+    if let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+      let code = (j["error"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+      if message(from: j) != nil || !code.isEmpty { return error(j, status: status, domain: domain) }
+    }
+    return connectFailure(status: status, domain: domain)
   }
 }

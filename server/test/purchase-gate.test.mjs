@@ -15,5 +15,5 @@ test('t1388: the deposit page has no hosted buy entry: ?buy=1 never creates a Co
   assert.equal(sessions,0,'no Onramp session created, ever');});
 test('only purchase routes call the gate; withdraw / pause / safety are never gated',async()=>{
   const fs=await import('node:fs');const s=fs.readFileSync(new URL('../mainnet/mainnet-owner-launch.mjs',import.meta.url),'utf8');
-  const at=[...s.matchAll(/PGATE\(/g)].map(m=>m.index);assert.equal(at.length,1,'exactly the embedded Apple Pay order route (the hosted session route is closed, t1388)');
+  const at=[...s.matchAll(/PGATE\(/g)].map(m=>m.index);assert.equal(at.length,2,'t1421: Apple Pay embedded + sandbox hosted session (withdraw / pause stay ungated)');
   for(const k of at){const before=s.slice(Math.max(0,k-1500),k);const route=[...before.matchAll(/u\.pathname(?:\.startsWith\(|===)'([^']+)'/g)].pop()?.[1];assert.match(route,/^\/phone\/onramp\//,'gate inside '+route);}});

@@ -8,10 +8,17 @@ import KipurseCore
 enum SigninAPI {
   static func post(_ p: String, _ b: [String: Any]) async throws -> [String: Any] {
     var r = URLRequest(url: Mainnet.base.appendingPathComponent(p)); r.setValue(Loc.code, forHTTPHeaderField: "x-kp-lang"); r.httpMethod = "POST"; r.setValue("application/json", forHTTPHeaderField: "content-type"); r.timeoutInterval = 20
-    r.httpBody = try JSONSerialization.data(withJSONObject: b); let (d, resp) = try await URLSession.shared.data(for: r)
-    let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
-    if let h = resp as? HTTPURLResponse, h.statusCode >= 400 { throw NSError(domain: "kipurse", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: T("暂时连不上，请稍后再试。", "Can't connect right now. Please try again.")]) }
-    return j
+    r.httpBody = try JSONSerialization.data(withJSONObject: b)
+    do {
+      let (d, resp) = try await URLSession.shared.data(for: r)
+      guard let h = resp as? HTTPURLResponse else { throw ServerText.connectFailure() }
+      if h.statusCode >= 400 { throw ServerText.httpFailure(data: d, status: h.statusCode) }   // t1436 / decision 209: show localized server message; generic only for non-JSON
+      return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
+    } catch {
+      if (error as NSError).domain == "kipurse" { throw error }
+      if ServerText.isCancel(error) { throw error }   // t1507 (Claude L-2): a cancelled request is not "can't connect"
+      throw ServerText.connectFailure(underlying: error)   // timeout / transport
+    }
   }
   static func status(_ id: String, poll: String) async -> CoinbaseIdentity.Result? {
     var c = URLComponents(url: Mainnet.base.appendingPathComponent("signin/status"), resolvingAgainstBaseURL: false)!; c.queryItems = [URLQueryItem(name: "id", value: id), URLQueryItem(name: "poll", value: poll)]   // t796 H2: only the starter has the poll secret
@@ -83,13 +90,16 @@ extension PhoneKey {
       let id = SigninKeyProof.newId()
       if let (r, s, ctx) = await Self.keyProof(id: id, x: x, y: y, context: nil) { ctx?.invalidate(); body["id"] = id; body["r"] = Hex.encode(r); body["s"] = Hex.encode(s) }
     }
+    // t1530: the sign-in bundle downloads while the server starts the sign-in; SigninCheck.verify below still hashes it and checks the page.
+    let bundle = Task.detached { try await SigninCheck.fetchScript() }
+    defer { bundle.cancel() }
     do {
       let r = try await SigninAPI.post("signin/start", body)
       guard let id = r["id"] as? String, let poll = r["poll"] as? String, let u = (r["url"] as? String).flatMap(URL.init(string:)), u.host == Mainnet.base.host else { phase = .failed(T("服务器回应不对。", "Unexpected server reply.")); return }
       expectXY = sentXY; expectNonce = r["nonce"] as? String; keyFp = sentXY.map { PhoneTrust.fingerprint(x: $0.0, y: $0.1) }   // t1275
       if let (x, y) = sentXY, (r["proven"] as? Bool) != true, let d = (r["prove"] as? [String: Any])?["digest"] as? String { owedProof = KeyProof(id: id, poll: poll, digest: d, x: x, y: y) }
       // t789: the sign-in page stays on pay.kipurse.com (SIWE domain); the phone checks the page + its pinned bundle before showing it
-      do { try await SigninCheck.verify(page: u) } catch SigninCheck.Failure.unreachable { phase = .failed(SigninCheck.offlineText); return } catch { phase = .failed(SigninCheck.stopText); return }
+      do { try await SigninCheck.verify(page: u, script: bundle) } catch SigninCheck.Failure.unreachable { phase = .failed(SigninCheck.offlineText); return } catch { phase = .failed(SigninCheck.stopText); return }
       pair = r["pair"] as? String; phase = .waiting
       m.openFreePage(u) { [weak self] mm in
         guard let res = await SigninAPI.status(id, poll: poll) else { return false }
@@ -97,7 +107,9 @@ extension PhoneKey {
         if res.outcome == .new, mm.webSheet != nil, res.setupState != nil { return false }   // still on the page: the free setup step follows
         mm.webSheet = nil; await self?.finish(mm, res); return true
       }
-    } catch { phase = .failed(error is URLError && FeatureSwitch.calmBanner.on ? RescueText.banner : error.localizedDescription) }   // t821: never the raw system error
+    } catch {
+      if ServerText.isCancel(error) { if m.state == nil { phase = .idle }; return }   // t1507 (Claude L-2): cancelled = back to the start, no error text
+      phase = .failed(ServerText.isTransportFailure(error) && FeatureSwitch.calmBanner.on ? RescueText.banner : error.localizedDescription) }   // t821 + t1437 / decision 210: banner still shows after connectFailure wrap
   }
   /// One page did it all: signed in AND opened the wallet with this phone's key. Straight into the wallet home (one Face ID opens it).
   /// t1266 (fix 4): the wallet the server names is used only after two public Base nodes agree it is this owner's (and this phone's) wallet.
@@ -562,3 +574,4 @@ enum OwedSigninProof {
     return c
   }
 }
+

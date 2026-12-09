@@ -80,6 +80,13 @@ export class KipurseClient{
  *  Note: the gateway performs the request, so only method/headers/body strings are forwarded. */
 export function wrapFetch(client,{maxAmount,intentId,repeatKey}={}){
   return async(url,init={})=>{const r=await client.paidFetch({url:String(url),method:init.method??'GET',headers:init.headers,body:typeof init.body==='string'?init.body:undefined,maxAmount,intentId,repeatKey});
+    /* t1490 G0b: not-purchased answers are HTTP 422 with the JSON result (purchased:false). Do not treat them as delivered content. rejected still throws 422. */
     if(r.state==='rejected')throw new KipurseError(422,r);
-    const body=r.body??JSON.stringify(r.result??r);return new Response(body,{status:r.state==='paid_by_other_agent'?200:(r.status??200),headers:{'x-kipurse-state':r.state,'x-kipurse-purchase':r.purchaseKey??''}});};
+    if(r.purchased===false||['no_payment_request_found','fetch_not_payable','redirect_not_followed','checkout_requires_user_payment','already_paid_order_receipt','free_content_not_a_purchase'].includes(r.state)){
+      return new Response(JSON.stringify(r),{status:422,headers:{'content-type':'application/json','x-kipurse-state':String(r.state??''),'x-kipurse-purchased':'false'}});}
+    const body=r.body??JSON.stringify(r.result??r);
+    const paid=['paid','paid_by_other_agent','already_paid'].includes(r.state);
+    const reserved=r.state==='payment_not_accepted'||r.purchased==='unknown'||r.purchased==='pending'||(r.nothingPaid===false&&!paid&&r.purchaseKey);
+    const purchased=paid?'true':reserved?'unknown':'false';
+    return new Response(body,{status:r.state==='paid_by_other_agent'?200:(r.status??200),headers:{'x-kipurse-state':r.state,'x-kipurse-purchase':r.purchaseKey??'','x-kipurse-purchased':purchased}});};
 }

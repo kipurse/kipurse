@@ -101,3 +101,15 @@ test('t1408c: the shared frontier moves first, so a long backfill does not hold 
   await index.refresh({force:true});
   assert.equal(index.scannedTo([A]),110,'A got the new block although B is still backfilling');assert.equal(index.transfersFor([A],0).length,1);
   assert.ok(index.scannedTo([B])<110,'B continues in later syncs');index.close();});
+test('t1412 (real-history finding): at a quiet head, only the refused address is pending -> the index does not fail; healthy wallets refresh, the bad wallet says it could not be read',async()=>{
+  const H=200;const {X,W}=world(3,200);const d=tmp();const bad=W[1].w.toLowerCase();
+  const base=fakeChain({head:()=>H,transfers:()=>X});const pub={...base.pub,async getLogs(a){const v=Object.values(a.args)[0];if((Array.isArray(v)?v:[v]).some(x=>x.toLowerCase()===bad))throw Error('too many results');return base.pub.getLogs(a);}};
+  const index=createTransferIndex({pub,token:TOKEN,file:join(d,'idx.sqlite'),chunk:100,minIntervalMs:0});
+  for(const {w,v,o} of W)index.track([w,v,o],0);await index.refresh({force:true});
+  await index.refresh({force:true});/* same head: nothing advances, only the bad address is pending -> must not throw */
+  const legacy=fakeChain({head:()=>H,transfers:()=>X});
+  const ok=createLedger({pub,token:TOKEN,wallet:W[0].w,vault:W[0].v,owner:W[0].o,paymasters:[],names:{},fromBlock:0,file:null,minIntervalMs:0,index});await ok.refresh();
+  const ref=createLedger({pub:legacy.pub,token:TOKEN,wallet:W[0].w,vault:W[0].v,owner:W[0].o,paymasters:[],names:{},fromBlock:0,file:join(d,'a.json'),minIntervalMs:0});await ref.refresh();
+  assert.deepEqual(view(ok),view(ref),'healthy wallet unaffected');
+  const badL=createLedger({pub,token:TOKEN,wallet:W[1].w,vault:W[1].v,owner:W[1].o,paymasters:[],names:{},fromBlock:0,file:null,minIntervalMs:0,index});
+  await assert.rejects(badL.refresh(),e=>e.code==='index_address_failed','the wallet with the refused address reports it');index.close();});

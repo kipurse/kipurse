@@ -67,7 +67,9 @@ public enum ChainRescue {
   public static let pauseTrusts = [KipurseSuite.v52.trust, KipurseSuite.v53.trust, KipurseSuite.v54.trust].map { $0.lowercased() }
   public static func pauseTrusts(wallet: String) -> [String] {
     let v55 = KipurseSuite.stored(wallet: wallet) == .v55 || (KipurseSuite.active == .v55 && Operator.wallet.lowercased() == wallet.lowercased())
-    return pauseTrusts + (v55 ? [KipurseSuite.v55.trust.lowercased()] : []) }
+    // KIP-49 (decision 252): a v5.5s wallet pauses on the v5.5s trust too
+    let v55s = KipurseSuite.stored(wallet: wallet) == .v55s || (KipurseSuite.active == .v55s && Operator.wallet.lowercased() == wallet.lowercased())
+    return pauseTrusts + (v55 ? [KipurseSuite.v55.trust.lowercased()] : []) + (v55s ? [KipurseSuite.v55s.trust.lowercased()] : []) }
   public static func stopAI(wallet: String) -> Call? {
     guard let w = clean(wallet) else { return nil }
     let steps = pauseTrusts(wallet: wallet).map { Call(to: $0, data: "0x" + sel.setPaused + uint(1), label: "pause") }

@@ -6,6 +6,16 @@ import XCTest
 /// Fixture: the REAL 202 /safety/resume reply from the end-to-end matrix on a local Base fork (throwaway keys), and the #vh the built
 /// resume.v1.js page accepted for it (page-sim-resume-t1139.mjs).
 final class T1139ResumeTests: XCTestCase {
+  var savedOperatorInfo: [String: Any] = [:]
+  override func setUp() {
+    super.setUp()
+    savedOperatorInfo = TestOperator.pushProductionAPIHost()
+    XCTAssertEqual(SignHost.apiHost, "pay.kipurse.com")
+  }
+  override func tearDown() {
+    Operator.info = savedOperatorInfo
+    super.tearDown()
+  }
   static let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
   func fixture() throws -> (reply: [String: Any], wallet: String, owner: String, vh: String) {
     guard let d = try? Data(contentsOf: Self.dir.appendingPathComponent("t1139-resume-fixture.json.txt")),
@@ -21,7 +31,7 @@ final class T1139ResumeTests: XCTestCase {
     XCTAssertLessThan(rep.fee ?? .max, RequestVerify.limitsFeeCapAtomic)
     XCTAssertEqual(BatchVerify.commitment(chainId: 8453, from: f.owner, calls: rep.calls), f.vh, "the App commits to exactly the batch the page sends")
     let u = try XCTUnwrap(BatchVerify.committedURL(try XCTUnwrap(rep.url), chainId: 8453, from: f.owner, calls: rep.calls))
-    XCTAssertEqual(u.host, SignHost.host); XCTAssertEqual(u.path, "/v13/t/\(f.wallet.lowercased())/safety/resume")
+    XCTAssertEqual(u.host, SignHost.host); XCTAssertEqual(u.path, SignHost.setPrefix + "/t/\(f.wallet.lowercased())/safety/resume")
     XCTAssertTrue(u.absoluteString.contains("vh=" + f.vh), u.absoluteString)
   }
   func testTamperedRepliesAreRefusedBeforeAnyPageOpens() throws {
@@ -62,7 +72,7 @@ final class T1139ResumeTests: XCTestCase {
   func testSignSetV12RoutesResumeOnly() {
     let w = "0x527b741eb13732322eb7a9547029f8645970dce4"
     let u = SignHost.route(URL(string: "https://pay.kipurse.com/t/\(w)/safety/resume?plan=0c634fb1625b4cb17fc12c94")!)
-    XCTAssertEqual(u.host, SignHost.host); XCTAssertEqual(u.path, "/v13/t/\(w)/safety/resume")
+    XCTAssertEqual(u.host, SignHost.host); XCTAssertEqual(u.path, SignHost.setPrefix + "/t/\(w)/safety/resume")
     XCTAssertTrue(SignHost.moved.contains("/safety/resume")); XCTAssertEqual(SignHost.setPrefix, "/v13"); XCTAssertEqual(SignHost.previousPrefix, "/v12")
     XCTAssertEqual(SignHost.indexSHA256, "ddde94acce2897aa2d8b4997680b2bbbea2a60f6f12aa83ea5e682cf488250a3")
     for p in ["safety/status", "safety/stop", "safety/holds"] { let s = URL(string: "https://pay.kipurse.com/t/\(w)/\(p)")!; XCTAssertEqual(SignHost.route(s), s) }

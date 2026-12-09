@@ -229,7 +229,7 @@ final class T1266PhoneVerifiesTests: XCTestCase {
     XCTAssertTrue(app.contains("let (x, y) = PhoneKey.cachedXY() else { return }"), "followMove never looks the key up (no Face ID)")
     XCTAssertFalse(app.contains("PhoneKey.cachedXY() ?? PhoneKey.existing()"))
     XCTAssertTrue(app.contains("BiometricGate.confirm(reason: reason, approval: true)"), "owner approvals: Face ID only")
-    XCTAssertEqual(app.components(separatedBy: "resetWalletScopedState()").count - 1, 3, "defined once, used by sign-out and the followed move")
+    XCTAssertEqual(app.components(separatedBy: "resetWalletScopedState(").count - 1, 3, "defined once, used by sign-out and the followed move")   // t1530: sign-out passes keepSafetyCursor: true
     let av = try src("AllowancesView.swift")
     XCTAssertTrue(av.contains("func approveAsk(_ a: ApprovalReq, mode: String, userTapped: Bool, ceiling:"), "userTapped is required")
     XCTAssertTrue(av.contains("AllowanceText.draftMatches(pt, typed: items)"))

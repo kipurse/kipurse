@@ -105,7 +105,8 @@ public enum KeySeat {
   /// (salt "kipurse-key-seat-v2", V2 creation code); every other trust keeps the V1 seat exactly as before. Same setKey / clearKey ABI.
   public static let saltV2 = Hex.encode(Keccak.hash(Array("kipurse-key-seat-v2".utf8)))
   public static let versionV2 = "seat2"
-  public static func isV2(trust: String) -> Bool { trust.lowercased() == KipurseSuite.v55.trust.lowercased() }
+  /// KIP-49 (decision 252): the v5.5s trust also uses seat V2 (same V2 creation code + salt; the trust is a constructor arg, so the seat address differs).
+  public static func isV2(trust: String) -> Bool { [KipurseSuite.v55.trust, KipurseSuite.v55s.trust].contains { $0.lowercased() == trust.lowercased() } }
   static func salt(trust: String) -> String { isV2(trust: trust) ? saltV2 : salt }
   static let selSetKey = BatchVerify.sel("setKey(uint256,uint256)"), selClearKey = BatchVerify.sel("clearKey()")
   /// Constructor args (factory, owner, spm, trust), 4 words.

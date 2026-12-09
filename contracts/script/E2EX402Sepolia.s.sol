@@ -12,7 +12,6 @@ import {PayerVaultFactoryV5} from "../src/KipurseAdapterV5.sol";
 import {KipurseAdapterV52} from "../src/KipurseAdapterV52.sol";
 import {KipurseFeeControllerV5} from "../src/KipurseFeeControllerV5.sol";
 import {KipurseTrustV5} from "../src/KipurseTrustV5.sol";
-import {KipurseEscrowV1} from "../src/KipurseEscrowV1.sol";
 /// TESTNET ONLY (Base Sepolia or its anvil fork): current V52 stack against REAL Base Sepolia USDC, for the x402 e2e
 /// with the official facilitator. Same policy shape as production (0.1% fee, no open stranger tier). One trusted test payee.
 contract E2EX402Sepolia is Script {
@@ -34,13 +33,12 @@ contract E2EX402Sepolia is Script {
         ISpendPermissionManager.SpendPermission memory q = ISpendPermissionManager.SpendPermission({account: address(w), spender: address(a), token: usdc,
             allowance: 100e6, period: 30 days, start: uint48(block.timestamp), end: uint48(block.timestamp + 30 days), salt: 1, extraData: abi.encode(pol)});
         w.execute(address(m), 0, abi.encodeCall(m.approve, (S(q))));
-        KipurseEscrowV1 esc = new KipurseEscrowV1(IERC20(usdc), address(w), executor);
-        address[] memory ps = new address[](2); ps[0] = payee; ps[1] = address(esc); address[] memory ss = new address[](0);
+        address[] memory ps = new address[](1); ps[0] = payee; address[] memory ss = new address[](0);
         w.execute(address(a.trust()), 0, abi.encodeCall(KipurseTrustV5.setTrust, (KipurseTrustV5.TrustParams({merchant: keccak256("x402 test merchant"), name: "x402 test merchant", payees: ps, signers: ss, single: 5e6, daily: 20e6, expiry: uint64(block.timestamp + 30 days)}))));
         vm.stopBroadcast();
         string memory o = "e";
         vm.serializeAddress(o, "wallet", address(w)); vm.serializeAddress(o, "adapter", address(a)); vm.serializeAddress(o, "trust", address(a.trust()));
-        vm.serializeAddress(o, "manager", address(m)); vm.serializeAddress(o, "escrow", address(esc)); vm.serializeAddress(o, "token", usdc);
+        vm.serializeAddress(o, "manager", address(m)); vm.serializeAddress(o, "token", usdc);
         vm.serializeUint(o, "start", q.start); vm.serializeUint(o, "end", q.end);
         string memory j = vm.serializeBytes(o, "extraData", q.extraData);
         console2.log(j);

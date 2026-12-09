@@ -7,6 +7,6 @@ test('Base default paymaster = the one the vaults allowlist (V5.3 / V5.4 deploy 
   assert.notEqual(getAddress(CIRCLE_PAYMASTER[8453].v07),getAddress('0xc0de9762a5f06d7f98293b77d74230c750cba078'));});
 test('launcher: unprefixed requests follow a moved (retired) legacy wallet; push registration follows a move',()=>{
   const s=fs.readFileSync(new URL('../mainnet/mainnet-owner-launch.mjs',import.meta.url),'utf8');
-  assert.match(s,/createAgentRouter\(\{reg:REG,index:IDX,kv:KV,obs:OBS,tenants:CACHE,legacy:legacyRoute,/);
+  assert.match(s,/createAgentRouter\(\{reg:REG,index:IDX,kv:KV,obs:OBS,tenants:CACHE,legacy:LOCK\?\(\)=>null:legacyRoute,/);  // t1433 decision 207: sandbox lock must not use a production legacy wallet
   assert.match(s,/const legacyRoute=\(\)=>followMoved\(legacy\(\),a=>REG\.get\(a\)\)/);   // t1251 decision 120: every hop, not just one (see t1251-follow-moved)
   assert.match(s,/copyPush\(W0,NW\);REG\.update\(W0,\{retired:true,movedTo:NW\}\)/);assert.match(s,/if\(r0\?\.retired&&r0\.movedTo\)copyPush\(legacy\(\),r0\.movedTo\)/);});

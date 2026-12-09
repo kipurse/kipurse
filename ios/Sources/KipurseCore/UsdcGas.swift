@@ -39,7 +39,7 @@ public enum UsdcGas {
     for (ci, c) in calls.enumerated() {
       let to = (c["to"] as? String ?? "").lowercased()
       // t1185 (decision 86): trailing fee-reserve seed (the vault must be one this phone computed for this wallet, and = the server's vault)
-      if !leading && to == usdc && ci == calls.count - 1 && s.vaultSeed == 0, let v = vault?.lowercased(), vaults(wallet: wallet).contains(v) || v == KipurseSuite.v55.vault(wallet: wallet),   // t1250: + the V5.5 vault
+      if !leading && to == usdc && ci == calls.count - 1 && s.vaultSeed == 0, let v = vault?.lowercased(), vaults(wallet: wallet).contains(v) || v == KipurseSuite.v55.vault(wallet: wallet) || v == KipurseSuite.v55s.vault(wallet: wallet),   // t1250: + the V5.5 vault
          let d = c["data"] as? String, let p = args(d), p.sel == selTransfer, p.addr == v, let amt = p.amount, amt >= vaultSeedMin, amt <= vaultSeedMax,
          ["0x0", "0x", "0", ""].contains((c["value"] as? String ?? "0x0").lowercased()) { s.vaultSeed = amt; continue }
       if leading && to == usdc {

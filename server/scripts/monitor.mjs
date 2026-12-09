@@ -11,9 +11,13 @@ try{const r=await fetch(BASE+'/onboard/new/verified?owner=0x1B1BF0E5D1C6a2b74C3D
 try{const c=await pub.getCode({address:CBV.indexer});(c&&c.length>2?ok:alerts).push('Coinbase attestation indexer readable');}catch{alerts.push('attestation RPC down (new sign-ups fail closed)');}
 const S=JSON.parse(fs.readFileSync(new URL('../src/v5/data/ofac-sdn-eth.json',import.meta.url),'utf8'));
 if(process.env.KIPURSE_REGISTRY){const a=getAddress(process.env.KIPURSE_REGISTRY);let done=false;
-  for(const url of (process.env.KIPURSE_LOG_RPCS??'https://base-rpc.publicnode.com,https://mainnet.base.org').split(',')){try{const c=createPublicClient({chain:base,transport:http(url)});const n=await c.getBlockNumber();const from=n-BigInt(process.env.KIPURSE_MONITOR_BLOCKS??43200);
+  // t1504: the public Base RPCs sit behind load balancers whose backends can trail the head by ~130 blocks, so asking for the freshest block gets
+  // 'block range extends beyond current head block' about half the time; mainnet.base.org also 429s eth_getLogs for this host. Read up to LAG blocks
+  // behind the head (same 2000-block window, shifted ~10 min back, hourly runs still overlap) and retry each node a few times before giving up.
+  const LAG=BigInt(process.env.KIPURSE_MONITOR_LAG??300),TRIES=Math.max(1,Number(process.env.KIPURSE_MONITOR_TRIES??3)),WAIT=Number(process.env.KIPURSE_MONITOR_RETRY_MS??5000);
+  for(const url of (process.env.KIPURSE_LOG_RPCS??'https://base-rpc.publicnode.com,https://mainnet.base.org').split(',')){for(let t=0;t<TRIES&&!done;t++){if(t)await new Promise(r=>setTimeout(r,WAIT));try{const c=createPublicClient({chain:base,transport:http(url)});const n=(await c.getBlockNumber())-LAG;const from=n-BigInt(process.env.KIPURSE_MONITOR_BLOCKS??43200);
     let logs=[];for(let s=from;s<=n;s+=2000n){const e=s+1999n>n?n:s+1999n;logs=logs.concat(await c.getLogs({address:a,fromBlock:s,toBlock:e}));}
-    (logs.length?alerts:ok).push(`registry ${a}: ${logs.length} change event(s) in last ${n-from} blocks`+(logs.length?' -> confirm each was made by the owner (48 h to cancel): '+logs.map(l=>l.transactionHash).join(','):''));done=true;break;}catch{}}
+    (logs.length?alerts:ok).push(`registry ${a}: ${logs.length} change event(s) in last ${n-from} blocks`+(logs.length?' -> confirm each was made by the owner (48 h to cancel): '+logs.map(l=>l.transactionHash).join(','):''));done=true;}catch(e){console.error('note registry log read failed: host='+(()=>{try{return new URL(url).host;}catch{return '?';}})()+' try '+(t+1)+'/'+TRIES+': '+String(e?.details??e?.shortMessage??e?.message??e).replace(/https?:\/\/\S+/g,'<url>').slice(0,140));}}if(done)break;}
   if(!done)alerts.push('registry events could not be read (all RPCs refused); retry next hour');}
 // t1268: sanctions freshness. This monitor runs with InaccessiblePaths on the data dir, so the LIVE list (weekly timer) is read from the main
 // server's local-only /healthz, which reports what the server itself uses. Alert only when BOTH are old: the live list missing / older than

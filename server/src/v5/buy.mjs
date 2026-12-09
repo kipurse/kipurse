@@ -17,14 +17,16 @@ export function readMerchantStatus(body){if(!body||typeof body!=='object')return
   if(FAILED.test(st))return {status:'failed',merchantStatus:st,detail};return {status:'pending',merchantStatus:st||null,detail};}
 const say=(zh,en)=>({zh,en,text:zh+' / '+en});
 /** Map any engine payment result to {decision, say_to_user, next_step}. */
-export function decide(r,{amount,name,purpose,lang}={}){const who=name??'收款方',whoEn=name??'the payee';const pz=purpose?purposeName(purpose,true):null;
+export function decide(r,{amount,name,purpose,lang,source}={}){const who=name??'收款方',whoEn=name??'the payee';const pz=purpose?purposeName(purpose,true):null;
   const st=r?.state,rs=String(r?.reason??r?.code??'');let d,s,n;
   if(r?.paused||r?.anomaly){d='refuse';s=r.say_to_user?{text:r.say_to_user}:say('为了安全，AI 付款已自动暂停。请在 Kipurse 里用 Face ID 恢复。','AI payments were paused for safety. Resume them in Kipurse with Face ID.');n='stop_tell_user_paused';}
   else if(['paid','paid_by_other_agent','already_paid'].includes(st)){d='can_pay';s=say(`已付 ${amount??r.amount??''} USDC 给 ${who}${pz?'（'+pz+'）':''}。`,`Paid ${amount??''} USDC to ${whoEn}.`);n='done';}
   else if(st==='unknown'||st==='prepared_unconfirmed'){d='wait';s=say('付款已经发出，但还没看到链上确认。不要再付一次；我稍后用同一个幂等键查看结果。','The payment was sent but its confirmation has not been seen yet. Do not pay again; I will check the result with the same idempotency key.');n='do_not_pay_again_check_status_same_idempotencyKey';}/* t1264: never "not paid" */
-  else if(st==='no_payment_needed'){d='can_pay';s=say('不用付款，已经拿到了。','No payment was needed.');n='done';}
+  else if(st==='no_payment_request_found'||st==='fetch_not_payable'||st==='redirect_not_followed'||st==='checkout_requires_user_payment'||st==='already_paid_order_receipt'||st==='free_content_not_a_purchase'){d='refuse';s=r.say_to_user?{text:r.say_to_user}:say('没有买到任何东西，也没有扣款：请打开你拿到的页面链接，先确认是你要买的店，再自己付款。','Nothing was purchased and nothing was charged. Open the page link you were given, check that it is the shop you meant, then pay on the page yourself.');n=r.next_step||'open_page_link_user_pays_themselves';}
+  else if(st==='no_payment_needed'){if(source==='buy'){d='refuse';s=say('没有买到任何东西，也没有扣款：拿到的是一份不用付款的内容，不是这次要买的商品。请打开你拿到的页面链接，先确认是你要买的店，再自己付款。','Nothing was purchased and nothing was charged: what came back is free content, not the purchase you asked for. Open the page link you were given, check that it is the shop you meant, then pay on the page yourself.');n='open_page_link_user_pays_themselves';}else{d='can_pay';s=say('不用付款，已经拿到了。','No payment was needed.');n='done';}}
   else if(st==='held'){d='can_pay';s=say(`这笔达到 500 USDC，10 分钟后付给 ${who}；不想付可以在 Kipurse 里取消。`,`It pays ${whoEn} in 10 minutes; you can cancel in Kipurse.`);n='wait_then_retry_same_idempotencyKey';}
   else if(['awaiting_owner_approval','awaiting_owner_confirm'].includes(st)){d='ask_owner';s=r.say_to_user?{text:r.say_to_user}:say('还没付款：已发到你手机，请用 Face ID 同意。','Not paid yet: approve on your phone with Face ID.');n=st==='awaiting_owner_confirm'?'tell_user_then_poll_kipurse_approval_status_with_trustRequestId_then_retry_same_idempotencyKey':'tell_user_then_poll_kipurse_approval_status_then_retry_same_idempotencyKey';}
+  else if(st==='retry_later'&&rs==='key_change_in_progress'){d='can_pay';s=say('正在换手机钥匙，几分钟后会自动继续。','Moving to the new phone key. Payments will continue on their own in a few minutes.');n='retry_later_same_idempotencyKey';}   /* KIP-PQA decision 286 (Claude #158 (3)) */
   else if(st==='retry_later'||rs==='retry_later'||rs==='gas_spike'){d='can_pay';s=say('网络有点忙，没扣钱，我稍后再试。','The network is busy; nothing was charged. I will retry shortly.');n='retry_later_same_idempotencyKey';}
   else if(/wallet_paused/.test(rs)){d='refuse';s=r.say_to_user?{text:r.say_to_user}:say('没有付款：AI 付款已暂停，只有你能在 Kipurse 里用 Face ID 恢复。','Not paid: AI payments are paused; only you can resume them in Kipurse with Face ID.');n='stop_tell_user_paused';}
   else if(/insufficient|funds_quarantined/.test(rs)){d='refuse';s=say('没有付款：钱包余额不够（使用 AI 付款必须先有余额）。打开启付点「充值」，充值成功后再付。','Not paid: not enough balance (AI payments need a balance first). Open Kipurse, tap Deposit, then try again.');n='show_deposit_kipurse_deposit_info';}
@@ -32,10 +34,11 @@ export function decide(r,{amount,name,purpose,lang}={}){const who=name??'收款�
   else if(/expired/.test(rs)){d='refuse';s=say('没有付款：订单已过期，我重新下一单。','Not paid: the order expired; I will create a new one.');n='create_new_order_new_idempotencyKey';}
   else if(rs==='AGENT_STOPPED'){d='refuse';s={text:r.say_to_user};n='stop_tell_user_agent_stopped';}
   else if(rs==='OVER_USER_BUDGET'){d='ask_owner';s={text:r.say_to_user};n='ask_user_for_higher_budget';}
-  else if(st==='payment_not_accepted'){d='refuse';s=say('商家没有收下这笔付款，钱没有被扣走，会自动退回额度。','The merchant did not accept the payment; it is returned automatically.');n='retry_later_or_choose_other_merchant';}
+  else if(st==='payment_not_accepted'){if(r.nothingPaid===false||r.purchaseKey){d='wait';s=r.say_to_user?{text:r.say_to_user}:say('付款可能已经发出或已预留，但没有从商家拿到确认。不要再付一次；请用同一个幂等键查看结果。','A payment may already have been sent or reserved, but the merchant did not confirm it. Do not pay again; check the result with the same idempotency key.');n=r.next_step||'do_not_pay_again_check_status_same_idempotencyKey';}else{d='refuse';s=say('商家没有收下这笔付款，钱没有被扣走，会自动退回额度。','The merchant did not accept the payment; it is returned automatically.');n='retry_later_or_choose_other_merchant';}}
   else if(rs==='missing_order_fields'&&r?.say_to_user){d='refuse';s={text:r.say_to_user};n='ask_user_or_merchant_for_missingFields_then_retry_same_merchantPurchaseId';}/* t1204 decision 93 */
   else {d='refuse';s=r?.say_to_user?{text:r.say_to_user}:say('没有付款：'+(rs||'出了点问题')+'。','Not paid: '+(rs||'something went wrong')+'.');n=r?.fix?'read_fix':'tell_user';}
-  return {decision:d,say_to_user:lang==='en'?(s.en??s.text):lang==='zh'?(s.zh??s.text):s.text,next_step:n};}
+  const extra=(st==='no_payment_needed'&&source==='buy')?{state:'free_content_not_a_purchase',purchased:false,nothingPaid:true}:(d==='refuse'?{purchased:false,nothingPaid:true}:{});
+  return {decision:d,say_to_user:lang==='en'?(s.en??s.text):lang==='zh'?(s.zh??s.text):s.text,next_step:n,...extra};}
 /** reasons that the owner can approve as ONE payment (push + Face ID) */
 const ASKABLE=/^(NEW_PAYEE_NEEDS_OWNER|AI_UNATTENDED_|STRANGER_TRIAL|AI_VERIFIED|X402_OVER_HOLD_LIMIT|over_unrecognized_cap|AGENT_SINGLE_CAP|AGENT_DAILY_CAP|AGENT_MONTHLY_CAP|over_stranger|MANDATE_)/;
 export function createBuy(E,{now=()=>Date.now(),sleep=ms=>new Promise(z=>setTimeout(z,ms)),waitMs=20000,pollMs=2000}={}){
@@ -66,8 +69,9 @@ export function createBuy(E,{now=()=>Date.now(),sleep=ms=>new Promise(z=>setTime
       if(!to&&!a.payment)return {decision:'refuse',state:'rejected',reason:'payee_required',next_step:'give_to_or_url_or_origin',fix:'Pass one of: url (x402 / paid web API), origin + orderParams (merchant with a USDC order API), to + amount, payee_name + amount, or payment (any payment request).',say_to_user:'还缺收款方。/ Missing the payee.'};
       if(to&&amountAt===undefined)return {decision:'refuse',state:'rejected',reason:'amount_required',next_step:'give_amount',say_to_user:'还缺金额。/ Missing the amount.'};
       const payment=a.payment??{to,amount:a.amount};const pargs={payment,merchant:a.merchant??'direct',orderRef:a.orderRef??idem,order,purpose,addressSource:a.addressSource??(a.payee_name?'from_trusted_list':undefined)};
-      r=await E.payAny({agentId,...pargs,idempotencyKey:idem,...(a.escrowFor!==undefined?{escrowFor:a.escrowFor}:{})});
-      if(a.escrowFor===undefined&&idem){const k=await AF.convert(r,{agentId,idem,spec:{kind:'payAny',args:pargs},name:a.merchant&&a.merchant!=='direct'?String(a.merchant):(r?.payee_name??name),note:a.item??a.what??a.user_request??null,purpose,lang,req:a});
+      if(a.escrowFor!==undefined)return {state:'rejected',reason:'escrow_removed',nothingPaid:true};
+      r=await E.payAny({agentId,...pargs,idempotencyKey:idem});
+      if(idem){const k=await AF.convert(r,{agentId,idem,spec:{kind:'payAny',args:pargs},name:a.merchant&&a.merchant!=='direct'?String(a.merchant):(r?.payee_name??name),note:a.item??a.what??a.user_request??null,purpose,lang,req:a});
         if(k)return {...k,route,purpose:purpose??null};}}
     if(r&&r.state==='rejected'&&ASKABLE.test(String(r.reason??''))&&!/^MANDATE_/.test(String(r.reason))){
       // outside every allowance and above the tier limits: ONE owner approval for exactly this payment
@@ -75,7 +79,7 @@ export function createBuy(E,{now=()=>Date.now(),sleep=ms=>new Promise(z=>setTime
       if(amt&&(payee||host)){try{const pr=MD.propose({items:[{purpose:purpose??'daily',single:fmtUsdc(BigInt(amt)),oneOff:{payee:payee??null,host,remember:true,aiName:a.merchant&&a.merchant!=='direct'?String(a.merchant):null}}],by:'agent:'+agentId,reason:String(r.reason)+': '+(a.user_request??a.item??'').slice(0,200),user_request:a.user_request,dedupe:['buy',String(payee??host).toLowerCase(),amt,purpose].join('|')});
         r={...r,state:'awaiting_owner_approval',approvalId:pr.id,say_to_user:`还没付款：${fmtUsdc(BigInt(amt))} USDC 给 ${name??'收款方'} 超出了你给 AI 的额度。我已发到你手机，用 Face ID 同意后就付。/ Not paid yet: ${fmtUsdc(BigInt(amt))} USDC to ${name??'the payee'} is outside the AI allowance. Approve on your phone with Face ID and I will pay.`};}catch{}}}
     const amtTxt=r?.amount?fmtUsdc(BigInt(r.amount)):a.amount!==undefined?fmtUsdc(amountAt):undefined;
-    const dz=decide(r,{amount:amtTxt,name:r?.payee_name??name,purpose,lang});let out={...r,route,purpose:purpose??null,...dz};
+    const dz=decide(r,{amount:amtTxt,name:r?.payee_name??name,purpose,lang,source:'buy'});let out={...r,route,purpose:purpose??null,...dz};
     if(dz.next_step==='done'&&r.purchaseKey){
       if(route==='merchant_order'&&r.statusUrl){E.setOrderExtra?.(r.purchaseKey,{statusUrl:r.statusUrl});const f=await follow(r.purchaseKey,r.statusUrl,{credential:r._merchantAuth,wait:a.waitSeconds!==undefined?Math.min(60,a.waitSeconds)*1000:waitMs,agentId,lang});
         out={...out,fulfillment:f.status,merchantStatus:f.merchantStatus,merchantDetail:f.detail,refund:f.refund??undefined,

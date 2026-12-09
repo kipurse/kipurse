@@ -11,7 +11,7 @@ public enum OnrampState: Equatable {
   case failed
   case wrongDestination                           // must never happen; loud warning
   case notSeen                                    // nothing reached this wallet: say so, claim nothing
-  public static func validRef(_ r: String) -> Bool { r.range(of: "^kp-[0-9a-f]{24}$", options: .regularExpression) != nil }
+  public static func validRef(_ r: String) -> Bool { r.range(of: "^(sandbox-)?kp-[0-9a-f]{24}$", options: .regularExpression) != nil }
   /// `secondsSinceReturn`: time since checkout came back to the app. No Onramp record 90 s after returning -> notSeen ("nothing was added").
   public static func parse(_ code: Int?, _ j: [String: Any]?, secondsSinceReturn: Double) -> OnrampState {
     guard code == 200, let j, j["ok"] as? Bool == true else { return .checking }
@@ -49,23 +49,37 @@ public enum ApplePayOnramp {
     guard (scheme ?? "").lowercased() == "https", allowedPayHost(host) else { return false }
     return port == 0 || port == 443
   }
+  /// t1485: what the sheet shows for a pay-page error event. Known Coinbase codes (limits, declines) -> one clear local sentence; anything else -> one calm local sentence.
+  /// Coinbase's own English errorMessage is never shown (it would mix languages in the Chinese UI).
+  public static func errorText(_ e: Event) -> String? {
+    switch e {
+    case .coded(let c, _): return ApplePayLimits.widgetText(code: c) ?? ApplePayLimits.genericWidgetText
+    case .error: return ApplePayLimits.genericWidgetText
+    default: return nil
+    }
+  }
   /// Pay link must be Coinbase https.
   public static func payURL(_ j: [String: Any]?) -> URL? {
     guard let s = j?["url"] as? String, let u = URL(string: s), allowsNavigation(u), u.scheme == "https" else { return nil }; return u
   }
   /// Events from the Coinbase pay button (window.webkit.messageHandlers.cbOnramp).
-  public enum Event: Equatable { case loaded, started, canceled, done, error(String) }
+  /// t1485: `coded` = an error event that carries Coinbase's errorCode (ERROR_CODE_...); `error` = an error event with no code (message only).
+  public enum Event: Equatable { case loaded, started, canceled, done, error(String), coded(String, String) }
   public static func event(_ body: Any) -> Event? {
     var j = body as? [String: Any]
     if j == nil, let s = body as? String, let d = s.data(using: .utf8) { j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] }
     guard let name = j?["eventName"] as? String else { return nil }
     let msg = ((j?["data"] as? [String: Any])?["errorMessage"] as? String) ?? (j?["errorMessage"] as? String) ?? name
+    let code = (((j?["data"] as? [String: Any])?["errorCode"] as? String) ?? (j?["errorCode"] as? String))?.trimmingCharacters(in: .whitespaces)
     switch name {
     case "onramp_api.load_success": return .loaded
     case "onramp_api.commit_success": return .started
     case "onramp_api.cancel": return .canceled
     case "onramp_api.polling_success": return .done
-    default: return name.hasSuffix("error") ? .error(msg) : nil
+    default:
+      guard name.hasSuffix("error") else { return nil }
+      if let code, !code.isEmpty { return .coded(code, msg) }
+      return .error(msg)
     }
   }
 }

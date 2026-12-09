@@ -50,7 +50,7 @@ test('status + poll-guarded verify re-read include the exact SIWE message and si
   const a=privateKeyToAccount(generatePrivateKey());const S=mk(createMemoryKV(),{owner:a.address,phone:PH});const st=S.start({x:PH.x,y:PH.y});const {message}=S.message(st.id,a.address);
   await S.verify(st.id,{address:a.address,message,signature:await a.signMessage({message})});const s=S.status(st.id,st.poll);assert.equal(s.result,'reconnect');assert.equal(s.siweMessage,message);});
 test('the iOS fixture is exactly what this code generates (regenerate with scripts/t1275-signin-siwe-fixture.mjs)',async()=>{
-  const {execFileSync}=await import('node:child_process');const p=new URL('../../../../../../kipurse-ios/Kipurse/Tests/KipurseCoreTests/t1275-signin-siwe.json.txt',import.meta.url);
+  const {execFileSync}=await import('node:child_process');const p=new URL('../test/fixtures/private-ios-checkout/t1275-signin-siwe.json.txt',import.meta.url);
   if(!fs.existsSync(p))return;   // the iOS repo is not next to this checkout (CI / public export)
   const gen=execFileSync(process.execPath,[new URL('../scripts/t1275-signin-siwe-fixture.mjs',import.meta.url).pathname],{encoding:'utf8'});
   assert.equal(fs.readFileSync(p,'utf8'),gen);const j=JSON.parse(gen);

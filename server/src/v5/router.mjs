@@ -2,7 +2,7 @@
 // MULTI-USER ROUTER (open core). Every public request is pinned to exactly ONE wallet before any handler runs, and a credential
 // that belongs to another wallet is refused (resolveTenant). Global, wallet-less endpoints: wallet discovery (/phone/find) and new-user
 // setup (/onboard/new). Operator code only passes parameters (rate limits, cache size); it cannot change these rules.
-import {randomBytes} from 'node:crypto';import {resolveTenant,sha256,followMoved} from './tenancy.mjs';import {kvKey,rlHash} from './store.mjs';import {approverHint} from './phone-signer.mjs';import {createSanctions} from './sanctions.mjs';
+import {randomBytes} from 'node:crypto';import {resolveTenant,sha256,followMoved} from './tenancy.mjs';import {kvKey,rlHash} from './store.mjs';import {approverHint} from './phone-signer.mjs';import {createSanctions} from './sanctions.mjs';import {refuseIfSandboxNoMainnet} from './sandbox-lock.mjs';
 export const FIND_MSG=n=>'Kipurse find wallet v1\nnonce:'+n;
 const HEX=/^(0x)?[0-9a-fA-F]{1,64}$/,NONCE=/^[0-9a-f]{48}$/;
 /** t796 M2: write limits per client (salted IP hash) + global caps; every counter lives in the KV with a TTL = its window. */
@@ -12,14 +12,22 @@ export const WRITE_LIMITS=[
   {name:'session-challenge',re:/\/phone\/session\/challenge$/,per:20,global:2000,windowMs:60e3},
   // t991: /owner/withdraw/confirm is a read-only status poll (the page asks every 3 s for up to 2 min after sending); it has its own budget so a
   // withdrawal that already succeeded on chain is never reported as failed because the poll ran out of the 10-per-10-min write budget.
-  {name:'owner-poll',re:/\/owner\/withdraw\/confirm$/,per:120,global:6000,windowMs:600e3},
-  {name:'owner-anon',re:/\/(owner\/withdraw\/(prepare|quote|plan|submitted)|phone\/revoke(\/plan|\/confirm)?|owner\/limits\/(prepare|confirm|fee|submitted))$/,per:10,global:600,windowMs:600e3},
+  {name:'owner-poll',re:/\/owner\/withdraw\/confirm$/,per:120,global:6000,windowMs:600e3,perWallet:true},
+  {name:'owner-anon',re:/\/(owner\/withdraw\/(prepare|quote|plan|submitted)|phone\/revoke(\/plan|\/confirm)?|owner\/limits\/(prepare|confirm|fee|submitted))$/,per:10,global:600,windowMs:600e3,perWallet:true},
   {name:'find',re:/^\/phone\/find(\/challenge)?$/,per:20,global:2000,windowMs:60e3},
   {name:'any-write',re:/./,per:120,global:20000,windowMs:60e3}];
 /** t796: IPv6 clients are bucketed by /64 (one subscriber); IPv4 by address. The global cap is the backstop against address rotation. */
 export const ipBucket=ip=>{const s=String(ip).toLowerCase().replace(/^::ffff:/,'');if(!s.includes(':'))return s;const [h,t='']=s.split('::');const hg=h?h.split(':'):[],tg=t?t.split(':'):[];const g=[...hg,...Array(Math.max(0,8-hg.length-tg.length)).fill('0'),...tg];return g.slice(0,4).map(x=>x.replace(/^0+(?=.)/,'')).join(':')+'::/64';};
 export const ipKey=ip=>rlHash('kp-rl',ipBucket(ip));/* t1275: salted HMAC, see store.mjs rlHash */   // t1265: also the per-IP request limiter key (raw IPs never become KV keys)
-export function writeLimited(kv,path,ip){for(const L of WRITE_LIMITS){if(!L.re.test(path))continue;const n=kv.incr(kvKey('rl',null,'w:'+L.name+':'+ipKey(ip)),L.windowMs),g=kv.incr(kvKey('rl',null,'w*:'+L.name),L.windowMs);if(n>L.per||g>L.global)return L.name;}return null;}
+/** t1512 H1 (decision 223): a request already refused for its own IP no longer counts toward the shared (global) budget, so one IP cannot use up
+ *  everyone's budget; the owner routes (perWallet) share a budget per wallet (/t/0x… prefix; none = the main wallet), so hammering one
+ *  wallet's owner routes never locks another wallet's. Per-IP limits are unchanged. */
+const walletOf=path=>(/^\/t\/(0x[0-9a-fA-F]{40})(?=\/)/.exec(String(path))?.[1]??'main').toLowerCase();
+/* t1512 r3 (grok #63): no total backstop across wallets (one /48 could fill it and lock every real wallet); instead every made-up / unregistered
+   /t/0x… prefix shares ONE 'unknown' bucket, while registered wallets and the main wallet only ever use their own. `known` = is this wallet registered. */
+export function writeLimited(kv,path,ip,{known=null}={}){for(const L of WRITE_LIMITS){if(!L.re.test(path))continue;const n=kv.incr(kvKey('rl',null,'w:'+L.name+':'+ipKey(ip)),L.windowMs);if(n>L.per)return L.name;
+  let b='';if(L.perWallet){const w=walletOf(path);b=':'+(w==='main'||!known||known(w)?w:'unknown');}
+  const g=kv.incr(kvKey('rl',null,'w*:'+L.name+b),L.windowMs);if(g>L.global)return L.name;}return null;}
 const bodyOrEmpty=async r=>{let raw;try{raw=await readRaw(r);}catch(e){if(e?.status===413)throw e;return {};}try{return JSON.parse(raw||'{}');}catch{return {};}};
 /** t1275: read a body counting BYTES (a streamed body with no content-length gets the same cap); null when over max. */
 export const readCapped=async(req,max=65536)=>{const bs=[];let n=0;for await(const c of req){const b=Buffer.isBuffer(c)?c:Buffer.from(String(c));n+=b.length;if(n>max)return null;bs.push(b);}return Buffer.concat(bs).toString('utf8');};
@@ -37,7 +45,7 @@ export function createMcpPool({create,maxIdle=4}){const idle=new Map();let made=
     async release(agentId,s){try{await s.close();}catch{return;}const q=idle.get(agentId)??[];if(q.length<maxIdle){q.push(s);idle.set(agentId,q);}},
     stats:()=>({made,reused,idle:[...idle.values()].reduce((a,l)=>a+l.length,0)}),clear:()=>idle.clear()};}
 /** The public request handler. deps: reg, index, kv, obs, tenants (createTenantCache), legacy(), env, verifyP256, onboardNew, rl:{ip,tenant}. */
-export function createAgentRouter({reg,index,kv,obs,tenants,legacy=()=>null,env={},verifyP256,onboardNew,signin,deposit=null,deployV53=null,deployV54=null,migrateV54=null,signV55=null,rl,sanctions=null,onWrite=null/* t1407 decision 192: (wallet,method,path,status) after a tenant request finishes */}){
+export function createAgentRouter({reg,index,kv,obs,tenants,legacy=()=>null,env={},verifyP256,onboardNew,signin,deposit=null,deployV53=null,deployV54=null,migrateV54=null,signV55=null,rl,sanctions=null,onWrite=null/* t1407 decision 192: (wallet,method,path,status) after a tenant request finishes */,moveExecPub=null}){
   /* t1268: live + bundled sanctions list dates for the local monitor. Dates and counts only (no addresses). */
   let SAN=null;const sanctionsInfo=sanctions??(()=>{try{const i=(SAN??=createSanctions({pub:null,oracle:null})).info();return {snapshotDate:i.snapshotDate??null,count:i.count??null,liveDate:i.liveDate??null,liveFetchedAt:i.liveFetchedAt??null,liveCount:i.liveCount??null};}catch{return null;}});
   const j=(res,c,o,h={})=>{res.writeHead(c,{'content-type':'application/json','cache-control':'no-store',...h});res.end(JSON.stringify(o));};
@@ -50,13 +58,16 @@ export function createAgentRouter({reg,index,kv,obs,tenants,legacy=()=>null,env=
       if(kind&&req.method==='GET'){const k=kind==='openid-configuration'?'oauth-authorization-server':kind;u=new URL(pre+'/.well-known/'+k+u.search,'http://x');req.url=u.pathname+u.search;}}
     const J=(c,o,h)=>j(res,c,o,h);
     if(u.pathname==='/healthz'&&req.method==='GET'&&!req.headers['cf-connecting-ip'])return J(200,{ok:true,tenants:reg.count(),loaded:tenants.size(),sanctions:sanctionsInfo()});   // t1268: local only; the monitor (no access to the data dir) reads the live list date here
+    // decision 261: local-only (no cf-connecting-ip, like /healthz), GET only: PUBLIC addresses only (predicted new v5.5s wallet + its server executor address)
+    if(u.pathname==='/local/move-v55s-executor'&&req.method==='GET'&&!req.headers['cf-connecting-ip']){const v=moveExecPub?.()??null;return v?J(200,{newWallet:v.newWallet,executor:v.executor}):J(404,{error:'not_prepared'});}
     if(u.pathname==='/metrics'&&req.method==='GET'&&!req.headers['cf-connecting-ip']){res.writeHead(200,{'content-type':'text/plain; version=0.0.4'});return res.end(obs.metrics()+`kipurse_tenants ${reg.count()}\nkipurse_tenants_loaded ${tenants.size()}\n`);}
+    const locked=refuseIfSandboxNoMainnet(u.pathname,env);if(locked)return J(locked[0],locked[1]);
     if(u.pathname.length>512||String(req.headers.authorization??'').length>4096)return J(414,{error:'too_long'});
     const ip=String(req.headers['cf-connecting-ip']??req.socket?.remoteAddress??'');
     if(rl.ip.hit('ip',ipKey(ip)))return J(429,{error:'rate_limited'},{'retry-after':'30'});
     if(req.method==='POST'){const big=(deployV53&&u.pathname==='/deploy-v53/paymaster')||(deployV54&&u.pathname==='/deploy-v54/paymaster')||(migrateV54&&u.pathname==='/migrate-v54/paymaster')||(signV55&&u.pathname==='/v55/paymaster');   // t1214: V5.4 deploy (~25 KB init code) / migration (approver init code)   // t1187: the deploy op carries ~46 KB of init code
       if(!big&&Number(req.headers['content-length']??0)>65536)return J(413,{error:'too_large'});if(big&&Number(req.headers['content-length']??0)>196608)return J(413,{error:'too_large'});
-      const local=!req.headers['cf-connecting-ip']&&/^(127\.|::1$|::ffff:127\.)/.test(String(req.socket?.remoteAddress??''));const lim=local?null:writeLimited(kv,u.pathname,ip);   // local ops/tests bypass; public traffic always arrives via the tunnel with cf-connecting-ip
+      const local=!req.headers['cf-connecting-ip']&&/^(127\.|::1$|::ffff:127\.)/.test(String(req.socket?.remoteAddress??''));const lim=local?null:writeLimited(kv,u.pathname,ip,{known:w=>{try{return !!reg.get(w);}catch{return false;}}});   // local ops/tests bypass; public traffic always arrives via the tunnel with cf-connecting-ip
       if(lim){obs?.log?.('write_limited',{name:lim});return J(429,{error:'rate_limited'},{'retry-after':'60'});}}
     try{
       if(u.pathname==='/phone/find/challenge'&&req.method==='POST'){const n=randomBytes(24).toString('hex');kv.put(kvKey('find',null,n),1,120000);return J(200,{nonce:n,message:FIND_MSG(n),digest:'0x'+sha256(FIND_MSG(n))});}
@@ -71,6 +82,7 @@ export function createAgentRouter({reg,index,kv,obs,tenants,legacy=()=>null,env=
       if(deployV54&&(u.pathname==='/deploy-v54'||u.pathname==='/deploy-v54.js'||u.pathname.startsWith('/deploy-v54/'))){if(await deployV54.handle(req,res,u))return;}   // t1214 one-time V5.4 deploy page (flag KIPURSE_DEPLOY_V54, default off)
       if(migrateV54&&(u.pathname==='/migrate-v54'||u.pathname==='/migrate-v54.js'||u.pathname.startsWith('/migrate-v54/'))){if(await migrateV54.handle(req,res,u))return;}   // t1214 owner wallet switch to V5.4 (flag KIPURSE_MIGRATE_V54, default off)
       if(signV55&&(u.pathname==='/v55'||u.pathname==='/v55.js'||u.pathname.startsWith('/v55/'))){if(await signV55.handle(req,res,u))return;}   // t1250 V5.5 deploy / move pages (flag KIPURSE_V55, default off)
+      if(u.pathname==='/signin/email'||u.pathname.startsWith('/signin/email/'))return J(404,{error:'not_found'});   // t1526-r10 (Claude #105): the reviewer email sign-in is gone (t1528); answer 404 here so these requests never reach the owner tenant or its rate limit
       if(signin&&(u.pathname==='/signin'||u.pathname==='/signin.js'||u.pathname.startsWith('/signin/'))){if(await signin.handle(req,res,u,{readBody:bodyOrEmpty}))return;}
       if(onboardNew&&u.pathname.startsWith('/onboard/new')){if(await onboardNew.handle(req,res,u,{readBody:bodyOrEmpty}))return;}
       if(onboardNew&&u.pathname==='/onboard/confirm'&&req.method==='POST'){let b={};try{b=JSON.parse(await readRaw(req)||'{}');}catch{}if(onboardNew.has(String(b.id??'')))return J(200,await onboardNew.confirm(String(b.id)));}

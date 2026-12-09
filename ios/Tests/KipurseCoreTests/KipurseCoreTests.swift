@@ -309,6 +309,12 @@ final class MainnetTests: XCTestCase {
 
 enum TestOperator {
   static func configure() { Operator.info = ["KipurseMainnetServer": "https://kipurse.example"]; Operator.setWallet(nil); Operator.setWallet("0x1000000000000000000000000000000000000001", path: "") }
+  /// Production default: no KipurseMainnetServer override, so SignHost.apiHost is pay.kipurse.com (SignHost.swift).
+  /// OwnerPayTests.class setUp leaves Operator.server at kipurse.example, which made later suites skip the shell and reject SIWE fixtures issued for pay.kipurse.com.
+  /// Tests of production wrapping must pin that default and restore afterwards. Does not change app behaviour.
+  @discardableResult static func pushProductionAPIHost() -> [String: Any] {
+    let saved = Operator.info; var i = Operator.info; i.removeValue(forKey: "KipurseMainnetServer"); Operator.info = i; return saved
+  }
 }
 
 final class OwnerPayTests: XCTestCase {

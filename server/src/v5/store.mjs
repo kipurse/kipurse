@@ -43,14 +43,14 @@ export function createMemoryKV({now=()=>Date.now()}={}){const m=new Map();const 
     list:(p,l=10000)=>[...m.entries()].filter(([k,r])=>k.startsWith(p)&&live(r)).sort().slice(0,l).map(([k,r])=>({k,v:r.v})),gc(){},close(){}};}
 /** Per-key + global fixed-window limiter on top of any KV. */
 export function createRateLimiter(kv,{perKey=60,global=6000,windowMs=60000}={}){
-  return {hit(scope,key){const n=kv.incr(kvKey('rl',null,scope+':'+key),windowMs);const g=kv.incr(kvKey('rl',null,'*:'+scope),windowMs);return n>perKey||g>global;}};}
+  return {hit(scope,key){const n=kv.incr(kvKey('rl',null,scope+':'+key),windowMs);if(n>perKey)return true;/* t1512 H1: a key already over its own limit no longer counts toward the global budget */const g=kv.incr(kvKey('rl',null,'*:'+scope),windowMs);return g>global;}};}
 /** t1265: KV keys whose values hold personal data (push device tokens, read grants (phone key + owner), onramp verification (email / phone)
  *  and orders, sign-in / new-wallet setup records (phone key + owner), V5.4 signer grants). With a data key their VALUES are sealed with
  *  AES-256-GCM under a per-tenant subkey (HKDF(data key, tenant address)); the key name is the AAD, so a value cannot be moved to another key.
  *  Old plaintext values stay readable and are sealed on their next write. Without a data key the KV is returned unchanged. */
 export const PERSONAL_KV_SCOPES=['push','readgrant','onramp','onrampv','onrampo','signin','onbnew','v54grant','v54grant-s','v54grant-list',
   /* t1278 S8: V5.5 inline trusts (owner's kind-6 KPTR blob, payee, merchant, caps); plaintext rows written before stay readable (open() passes
-     non-sealed values through) and are sealed on their next write, exactly like v54grant */'v55inline','signin-w','signin-p'];
+     non-sealed values through) and are sealed on their next write, exactly like v54grant */'v55inline','signin-w','signin-p',/* KIP-PQA decision 286: pending re-signed blobs and held payment notes */'v55keychange','v55kcheld',/* decision 287: list snapshot (names, payees), last key, key KeySet block */'v55kcsnap','v55kclast','v55kckeyblk'];
 const ADDR_RE=/^0x[0-9a-f]{40}$/i;
 export function sealKV(kv,dataKey,{scopes=PERSONAL_KV_SCOPES}={}){if(!kv||!dataKey)return kv;
   const k=Buffer.isBuffer(dataKey)?dataKey:Buffer.from(String(dataKey).trim(),'hex');if(k.length!==32)throw Error('data key must be 32 bytes');

@@ -29,6 +29,7 @@ const OPERATOR_DEFAULTS=Object.freeze({});
 // built lazily from that tenant's own files (state, ledger DB, rules, agents) and kept in a bounded LRU. Workers are stateless between requests
 // except for that cache; route a tenant to the same worker (tenant affinity, SCALING.md) or run one worker. The server never holds a user key.
 export async function startMainnet({overrides={},stateFile=join(DATA,'runtime-state.json'),agentPort=8651,ownerPort=8671,fork=false}={}){
+  const LINEAGE_STARTUP={done:false,capped:false,warmed:0,complete:0,ms:null,listening:false};   // decision 272: startup lineage warm-up status (background)
   if(!fork&&overrides.allowDataInCodeTree!==true)await assertDataDirs();
   const SPONSOR_HOLDER={v:null};const SPONSOR_REF=()=>SPONSOR_HOLDER.v;
   /* t635: purchases (Apple Pay / Onramp) need the wallet OWNER's Coinbase Verified Account attestation. Fail closed. */
@@ -47,27 +48,31 @@ export async function startMainnet({overrides={},stateFile=join(DATA,'runtime-st
   /* t1250 (decision 119): V5.5 wallets (record suite 'v5.5', opened by the owner-signed V5.4 -> V5.5 move) run on V5.5 ONLY when KIPURSE_V55=1; with the
      flag off a 'v5.5' record is treated exactly as any unknown suite was before (V5.2) and nothing V5.5 is imported. V54LIKE = the V5.4-style
      owner signer grants / trusted-merchant list, which V5.5 keeps (same ABI, V5.5 domain). */
-  const V55ON=String(process.env.KIPURSE_V55??'').trim()==='1';const V54LIKE=n=>n==='v5.4'||(V55ON&&n==='v5.5');
+  const V55ON=String(process.env.KIPURSE_V55??'').trim()==='1';const V55SON=String(process.env.KIPURSE_V55S??'').trim()==='1';/* KIP-49 decision 252: Safe-administered suite v5.5s, OFF unless KIPURSE_V55S=1 */
+  const V54LIKE=n=>n==='v5.4'||(V55ON&&n==='v5.5')||(V55SON&&n==='v5.5s');
   const suiteOf=rec=>(rec?.suite==='v5.3'||rec?.suite==='v5.4')&&rec.adapter&&rec.trust?{name:rec.suite,adapter:getAddress(rec.adapter),trust:getAddress(rec.trust)}:{name:'v5.2',adapter:X.adapter,trust:X.trust};
-  const suiteOf55=rec=>V55ON&&rec?.suite==='v5.5'&&rec.adapter&&rec.trust?{name:'v5.5',adapter:getAddress(rec.adapter),trust:getAddress(rec.trust)}:suiteOf(rec);
+  const suiteOf55=rec=>V55ON&&rec?.suite==='v5.5'&&rec.adapter&&rec.trust?{name:'v5.5',adapter:getAddress(rec.adapter),trust:getAddress(rec.trust)}:V55SON&&rec?.suite==='v5.5s'&&rec.adapter&&rec.trust?{name:'v5.5s',adapter:getAddress(rec.adapter),trust:getAddress(rec.trust)}:suiteOf(rec);
   const suiteOf54=rec=>V54W&&rec&&String(rec.wallet).toLowerCase()===V54W?{name:'v5.4',adapter:getAddress('0x99D8dFEC40023F53F6e451f9afFF7Efc223B7Aaa'),trust:getAddress('0x22eF1633252653932076cB911b155F9D7f73A9E9')}:suiteOf55(rec);   // t1214 (t1250: suiteOf55 = suiteOf unless KIPURSE_V55=1)
-  const {rpcTransport,rpcUrls}=await import(G+'src/v5/rpc.mjs');const {createSqliteKV,createMemoryKV}=await import(G+'src/v5/store.mjs');const {createObs}=await import(G+'src/v5/obs.mjs');
+  const {rpcTransport,rpcUrls,rpcErrCode,rpcRecentPrimaryErrCode}=await import(G+'src/v5/rpc.mjs');const {createSqliteKV,createMemoryKV}=await import(G+'src/v5/store.mjs');const {createObs}=await import(G+'src/v5/obs.mjs');
   const rpc=overrides.rpc??(process.env.KIPURSE_RPC_URLS?rpcUrls(process.env.KIPURSE_RPC_URLS):X.engine.rpcUrls??X.engine.rpc);const pub=createPublicClient({chain:base,transport:rpcTransport(rpc)});
   /* t1405 (decision 190 item 3): one shared USDC transfer index for all wallets (off unless KIPURSE_GLOBAL_INDEX=1; then per-wallet scans stop) */
   const TIDX=process.env.KIPURSE_GLOBAL_INDEX==='1'?(await import(G+'src/v5/indexer.mjs')).createTransferIndex({pub,token:X.token,file:process.env.KIPURSE_INDEX_FILE??join(DATA,'transfer-index.sqlite'),log:(e,d)=>{try{console.log(JSON.stringify({t:new Date().toISOString(),event:e,...(d??{})}));}catch{}}}):null;   /* t1408c: skipped-address log */
   const {sealKV,scrubUrls}=await import(G+'src/v5/store.mjs');const DATA_KEY0=overrides.dataKey??loadDataKey(process.env.KIPURSE_DATA_KEY_FILE);
   /* t1265: personal-data KV values (push tokens, read grants, onramp email / phone, sign-in + setup records, signer grants) are sealed with a
      per-tenant subkey of the at-rest data key when one is configured (store.mjs sealKV); without a key the KV is unchanged. */
-  const KV=sealKV(overrides.kv??(fork?createMemoryKV():createSqliteKV({file:overrides.kvFile??join(DATA,'kv.sqlite')})),DATA_KEY0);const OBS=createObs({release:(()=>{try{return fs.readFileSync(new URL('../../RELEASE',import.meta.url),'utf8').trim();}catch{return '';}})()});
+  const KV=sealKV(overrides.kv??(fork?createMemoryKV():createSqliteKV({file:overrides.kvFile??join(DATA,'kv.sqlite')})),DATA_KEY0);const KVGEN={n:0};{const rawPut=KV.put.bind(KV),rawDel=KV.del?KV.del.bind(KV):null;KV.put=(...a)=>{KVGEN.n++;return rawPut(...a);};if(rawDel)KV.del=(...a)=>{KVGEN.n++;return rawDel(...a);};}   // decision 268: local-state change counter for the read-state cache
+  const OBS=createObs({release:(()=>{try{return fs.readFileSync(new URL('../../RELEASE',import.meta.url),'utf8').trim();}catch{return '';}})()});
   /* t1280 Q1 (decision 140): one stray rejected promise must not stop the gateway for every wallet (Node >= 15 exits on it); log a code only, keep serving */
   if(!globalThis.__kpUnhandled){globalThis.__kpUnhandled=true;process.on('unhandledRejection',e=>{try{OBS.log('unhandled_rejection',{reason:String(e?.code??'internal_error').slice(0,40)});}catch{}});}
   if(await pub.getChainId()!==8453)throw Error('not Base mainnet');
   // key isolation: the session key file must be private to the service user (checked by mode only; the file is never read here or logged)
   if(!fork&&!overrides.session&&X.engine?.sessionKeyFile){const st=fs.statSync(X.engine.sessionKeyFile);if(st.mode&0o077)throw Error('session key file must be mode 0600 (no group/other access)');}
   const PUBLIC0=overrides.publicBase??X.publicBase??'https://pay.kipurse.com';const ENV=process.env;
+  const {sandboxNoMainnet}=await import(G+'src/v5/sandbox-lock.mjs');const LOCK=sandboxNoMainnet(ENV)||sandboxNoMainnet({KIPURSE_PUBLIC_BASE:PUBLIC0});
   // t1097: remember the onboarding paymaster URL only so the limits proxy can refuse to reuse it. Never logged.
   const ONBOARD_PM_URL=String(ENV.KIPURSE_ONBOARD_PAYMASTER_URL??'');
-  const ONBOARD_ON=(overrides.onboard??ENV.KIPURSE_ONBOARD)==='1'||overrides.onboard===true;
+  const ONBOARD_ON=LOCK?false:((overrides.onboard??ENV.KIPURSE_ONBOARD)==='1'||overrides.onboard===true);
+  const SV55S=(await import(G+'src/v5/suite-v55.mjs')).V55S;
   const REG=createRegistry({file:overrides.registryFile??join(DATA,'registry.json')});const IDX=createIndex(KV);
   const TROOT=overrides.tenantsDir??join(DATA,'tenants');const TDIR=w=>join(TROOT,String(w).toLowerCase());
   // LOSSLESS MIGRATION of the single-wallet deployment: register it as an ordinary tenant whose files stay exactly where they are.
@@ -119,16 +124,44 @@ export async function startMainnet({overrides={},stateFile=join(DATA,'runtime-st
     return {signerGrant:async({account,signer,order,nowS})=>{if(String(account).toLowerCase()!==String(R.wallet).toLowerCase())return null;
       if(!order?.payer||String(order.payer).toLowerCase()!==String(account).toLowerCase())return null;   // V5.4 grant path only for orders bound to this wallet
       const g=GS.bySigner?.(account,signer);if(!g||Number(g.expiry)<=Number(nowS)+60||!g.signers.map(x=>String(x).toLowerCase()).includes(String(signer).toLowerCase()))return null;
-      return {bytes:g.grant,merchant:g.merchant,single:g.single,daily:g.daily};}};}
+      return {bytes:R.KC?await R.KC.grantFor(g.merchant,g.grant):g.grant,merchant:g.merchant,single:g.single,daily:g.daily};}};}   // KIP-PQA: kind-5 grant by the seat's live key
   /* t1250 (V5.5 + flag only): engine hooks of a V5.5 wallet. priorPurchaseUsed = purchases its previous wallet(s) already paid on V5.4 (record
      movedFrom); afterX402Settled = markSettled right after each x402 settlement (R2-02) from an ORDINARY account: the keeper key in
      KIPURSE_V55_KEEPER_KEY_FILE (0600 JSON {key}, holds a little ETH, nothing else). No keeper -> settleRoutine only (logged). */
   async function v55Engine(R){const SV=await import(G+'src/v5/suite-v55.mjs');const out={};
-    out.inlineTrustFor=async payee=>KV.get('v55inline:'+String(R.wallet).toLowerCase()+':'+String(payee).toLowerCase())??null;   // the owner's kind-6 KPTR trusts (owner-ask "trust")
+    /* KIP-PQA decision 286 (plan A): moving Face ID to a new phone keeps the owner's kind-6 trusts. The new phone re-signs the SAME structs
+       (nonce / deadline / expiry copied) before setKey; the blob a payment carries follows the seat's LIVE key; phone-signed payments
+       get retry_later (nothing sent) while the change is open (hard 10-minute deadline, at most 3 starts per hour). */
+    {const KCM=await import(G+'src/v5/key-change.mjs');const {seatKey:readSeat}=await import(G+'src/v5/key-seat.mjs');
+      const TR=getAddress(R.trust??SV.V55.trust);
+      R.KC=KCM.createKeyChange({kv:KV,wallet:R.wallet,adapter:getAddress(R.adapter??SV.V55.adapter),chainId:8453,log:(k,v)=>OBS.log(k,v),
+        seatKey:async()=>{const seat=R.state?.phone?.seat;if(!seat)return {x:0n,y:0n};const k=await readSeat(pub,seat);return {x:k.x,y:k.y};},
+        /* decision 287: many trusts -> one Multicall3 read per 150 merchants (viem multicall, allowFailure: a failed read stays unreadable) */
+        trustEpochs:async ms=>{const out=[];const ab=parseAbi(['function trustOf(address,bytes32) view returns (uint64,uint64,bool,uint160,uint160)']);
+          for(let i=0;i<ms.length;i+=150){const r=await pub.multicall({contracts:ms.slice(i,i+150).map(m=>({address:TR,abi:ab,functionName:'trustOf',args:[R.wallet,m]})),allowFailure:true});
+            for(const x of r)out.push(x.status==='success'?BigInt(x.result[0]):null);}return out;},
+        trustEpoch:async m=>BigInt((await pub.readContract({address:TR,abi:parseAbi(['function trustOf(address,bytes32) view returns (uint64,uint64,bool,uint160,uint160)']),functionName:'trustOf',args:[R.wallet,m]}))[0]),
+        deniedSigner:async a=>!!(await pub.readContract({address:TR,abi:parseAbi(['function deniedSigner(address,address) view returns (bool)']),functionName:'deniedSigner',args:[R.wallet,a]})),
+        nowS:async()=>Number((await pub.getBlock()).timestamp),activeKey:()=>R.state?.phone?.active??null,   // Claude #159 B: the phone record's active key moving = KeySet seen
+        /* Claude #163: block of the KeySet that set (x, y) on this wallet's seat, newest first, 9,000-block windows, at most ~90 days back */
+        keySetBlock:async({x,y})=>{const seat=R.state?.phone?.seat;if(!seat)return null;const ev=parseAbi(['event KeySet(uint64 indexed epoch, uint256 x, uint256 y)'])[0];
+          const head=await pub.getBlockNumber();const floor=head>3_900_000n?head-3_900_000n:0n;let to=head,size=256n;   // windows grow 256 -> 9,000; a refused window is halved
+          for(let calls=0;calls<700&&to>=floor;calls++){const from=to-size+1n>floor?to-size+1n:floor;let logs;
+            try{logs=await pub.getLogs({address:getAddress(seat),event:ev,fromBlock:from,toBlock:to});}catch(e){if(size>64n){size/=2n;continue;}throw e;}
+            const hit=[...logs].reverse().find(l=>BigInt(l.args.x)===BigInt(x)&&BigInt(l.args.y)===BigInt(y));if(hit)return {block:Number(hit.blockNumber),epoch:Number(hit.args.epoch)};   // Claude #164: the epoch too (adjacent-key check)
+            if(from===floor)break;to=from-1n;size=size*2n>9000n?9000n:size*2n;}
+          return null;}});
+      R.KC.sync().catch(()=>null);   // record the key in use at boot, so a later KeySet is noticed
+      out.keyChangeHold=a=>R.KC.hold(a);}
+    out.inlineTrustFor=async payee=>{const e=KV.get('v55inline:'+String(R.wallet).toLowerCase()+':'+String(payee).toLowerCase())??null;return e?await R.KC.blobFor(payee,e):null;};   // the owner's kind-6 KPTR trusts (owner-ask "trust"); blob by the seat's live key
     /* t1268: the engine found this cached inline trust stale (the merchant's on-chain epoch moved on: untrust / epoch bump): drop the KV copy, but only
        if it is still the entry the engine judged (same merchant + epoch), so a newer trust written meanwhile is never removed. */
     out.onStaleInlineTrust=({payee,merchant,epoch}={})=>{try{const k='v55inline:'+String(R.wallet).toLowerCase()+':'+String(payee).toLowerCase();const e=KV.get(k);if(e&&(merchant==null||String(e.merchant??'').toLowerCase()===String(merchant).toLowerCase())&&(epoch==null||String(e.epoch??0)===String(epoch))){KV.del(k);OBS.log('v55_inline_stale_dropped',{count:1});}}catch{}};
-    const prior=[].concat(R.movedFrom?[{adapter:SV.V54.adapter,account:R.movedFrom}]:[]);if(prior.length)out.priorPurchaseUsed=SV.createPriorPurchaseCheck({pub,prior});
+    /* KIP-49 decision 252: every earlier wallet of this owner (movedFrom chain), each with ITS OWN suite adapter (the old code assumed V5.4 for every
+       movedFrom, which misses purchases paid on V5.5 after a V5.5 -> v5.5s move). Unknown adapter -> the V5.4 one, exactly as before. */
+    const prior=[];for(let w=R.movedFrom,i=0;w&&i<16;i++){const p=REG.get(w);if(prior.some(x=>x.account.toLowerCase()===String(w).toLowerCase()))break;
+      prior.push({adapter:(p?.suite==='v5.5'?SV.V55.adapter:p?.suite==='v5.5s'?SV.V55S.adapter:p?.adapter)??SV.V54.adapter,account:w});w=p?.movedFrom;}
+    if(prior.length)out.priorPurchaseUsed=SV.createPriorPurchaseCheck({pub,prior});
     const kf=String(process.env.KIPURSE_V55_KEEPER_KEY_FILE??'').trim();
     /* t1252 (decision 121, owner: no ETH, the wallet pays in USDC): the vault closes each settled x402 reservation itself (UserOp, USDC gas via Circle,
        paid from the allowance the cap-sized gas permits leave). The ETH keeper below is used ONLY if an operator configures it explicitly. */
@@ -152,18 +185,60 @@ export async function startMainnet({overrides={},stateFile=join(DATA,'runtime-st
         if(!await ok(R.state.permission)&&await ok(m.rollback?.v52Permission))R.state.permission=m.rollback.v52Permission;}}}
     const TPUBLIC=PUBLIC0+(rec.publicPath??('/t/'+String(rec.wallet).toLowerCase()));
     /* t1262 (decision 132): a failed history scan is logged (at most once a minute per wallet), never silently shown as "no records" */
-    let ledFailAt=0;const ledFail=e=>{if(Date.now()-ledFailAt<60e3)return;ledFailAt=Date.now();OBS.log('ledger_scan_failed',{error:scrubUrls(e?.shortMessage??e?.message??e).slice(0,80)});};
+    let ledFailAt=0;const ledFail=e=>{if(Date.now()-ledFailAt<60e3)return;ledFailAt=Date.now();{const f=rpcRecentPrimaryErrCode();OBS.log('ledger_scan_failed',{errCode:rpcErrCode(e),...(f?{firstErrCode:f}:{})});}};/* t1584 decision 290 (3)e: obs drops `error` (not allow-listed, so the reason was never logged); a scrubbed code instead */
     const {createLedger}=await import(G+'src/v5/ledger.mjs');const LED=createLedger({pub,token:X.token,wallet:R.wallet,vault:R.vault,paymasters:OP.paymasters,names:{[String(R.owner).toLowerCase()]:'你的 Base Account'}/* zh ledger text; the app shows its own English */,owner:R.owner,ownerPaymasters:OP.ownerPaymasters,feeTo:OP.feeTo/* t1129: official fee address (fixed); wallet-paid network fees show as fee rows */,fromBlock:R.fromBlock,file:R.ledgerCacheFile,index:TIDX});
   const S=R.state;const save=R.save;
+  /* KIP-49 decision 266 (owner t1558 / t1559 / t1560): a wallet the owner moved to carries over, ONCE, what the owner set up on the earlier
+     wallets of the same owner: connected AIs (OAuth agents + tokens), Siri, AI spending limits. Copies only; the earlier tenants' files are
+     never changed. Money paths are untouched (no permission, idempotency, claims or mandates are copied). */
+  const MC=await import(G+'src/v5/move-carry.mjs');
+  const PRIORS=rec.retired?[]:MC.priorRecords(REG,R.wallet,followMoved,UD.movedFromChain);
+  const priorFiles=p=>recFiles(p);
+  if(PRIORS.length&&!S.movedCarry?.done){try{
+      const c=MC.carryMovedSettings({S,agents:R.agents,priors:PRIORS,
+        readPriorState:p=>MC.readTenantJson(priorFiles(p).state,storeFor(p.wallet),{encryptedCapable:!!DATA_KEY}),
+        readPriorAgents:p=>MC.readTenantJson(priorFiles(p).agents,storeFor(p.wallet),{encryptedCapable:!!DATA_KEY})});
+      const ev=MC.carryEveryday({KV,wallet:R.wallet,priors:PRIORS});
+      S.movedCarry={done:true,at:new Date().toISOString(),from:PRIORS.map(p=>getAddress(p.wallet)),oauthAgents:c.oauthAgents,oauthTokens:c.oauthTokens,tokenAgents:c.tokenAgents,siri:c.siri,everyday:ev.copied};
+      save();if(c.tokenAgents)ST.writeJson(F.agents,R.agents);
+      OBS.log('moved_carry',{oauthAgents:c.oauthAgents,oauthTokens:c.oauthTokens,tokenAgents:c.tokenAgents,siri:c.siri,everyday:ev.copied,priors:PRIORS.length});
+    }catch(e){OBS.log('moved_carry',{error:scrubUrls(e?.message??e).slice(0,80)});}}
+  // records of the earlier wallets (public on-chain transfers): read from their cache files without rewriting them, plus the shared
+  // index when it is on. Served from memory in the read path (milliseconds); refreshed in the background.
+  const LINEAGE=[...PRIORS.map(p=>({wallet:p.wallet,vault:p.vault,rec:p})),{wallet:R.wallet,vault:R.vault,rec}];
+  const priorLedgers=new Map();
+  // trusted merchants on chain (trust contracts' Trusted / Untrusted events of this wallet and its earlier wallets), cached on disk
+  const TRUST_PAIRS=[{trust:SU.trust,account:R.wallet,fromBlock:R.fromBlock??0}].filter(p=>p.trust);   // Claude #145 (1): current wallet only
+  const CHT=MC.createChainTrustList({pub,pairs:TRUST_PAIRS,file:join(TDIR(R.wallet),'chain-trust.json')});
+  if(TRUST_PAIRS.length)CHT.refresh({force:true}).catch(()=>{});
+  // decision 269: seed also from the CURRENT wallet's own ledger cache (it holds the move tx once scanned), not only the earlier wallets'.
+  const SEEDS=[...PRIORS.map(p=>MC.readLedgerCache(priorFiles(p).ledgerCache)),MC.readLedgerCache(F.ledgerCache)].filter(Boolean);
+  const LINX=PRIORS.length?MC.createLineageTransfers({pub,token:X.token,addresses:LINEAGE.flatMap(l=>[l.wallet,l.vault]),
+    fromBlock:Math.min(...LINEAGE.map(l=>Number(l.rec.fromBlock??0)).filter(n=>n>0)),file:join(TDIR(R.wallet),'lineage-transfers.json'),
+    seed:SEEDS.flatMap(s=>s.transfers),seedNext:Math.max(0,...SEEDS.map(s=>s.next))}):null;
+  if(LINX)LINX.refresh({force:true}).catch(()=>{});
+  const lineageTransfers=l=>{if(l.wallet===R.wallet)return null;const pf=priorFiles(l.rec).ledgerCache;
+    if(TIDX){try{const IA=[l.wallet,l.vault,l.rec.owner].filter(Boolean);const t=TIDX.transfersFor(IA,l.rec.fromBlock??0);if(t?.length)return t;}catch{}}
+    if(!priorLedgers.has(l.wallet))priorLedgers.set(l.wallet,MC.readLedgerCache(pf)?.transfers??[]);
+    return priorLedgers.get(l.wallet);};
   const valid=p=>pub.readContract({address:X.manager,abi:v5Abi,functionName:'isValid',args:[permissionFromJson(p)]});
-  if(!await valid(S.permission))throw Error('stored permission is not valid on chain for tenant');
+  /* Claude #137 (1) (decision 259): one tenant whose stored permission is no longer valid on chain (the owner revoked it in Coinbase, a partial exit,
+     or a move landed while KIPURSE_V55S is unset) must not stop the whole server. Only an explicit `false` from the chain counts; an RPC error
+     still throws as before. The tenant is marked unavailable (logged, no engine, no writes) and answers its own requests with a clear 503. */
+  // Claude #138 (non-blocking suggestion): a transient RPC error at startup is retried a few times before the server exits as before.
+  let permOk,permErr=null;for(let i=0;i<4;i++){try{permOk=await valid(S.permission);permErr=null;break;}catch(e){permErr=e;if(i<3)await new Promise(r=>setTimeout(r,1500*(i+1)));}}
+  if(permErr)throw permErr;
+  if(!permOk){OBS.log('tenant_unavailable',{reason:'stored_permission_not_valid_on_chain'});
+    const handle=async(req,res,u,j)=>(j??((st,b)=>{res.writeHead(st,{'content-type':'application/json; charset=utf-8'});res.end(JSON.stringify(b));}))(503,{error:'wallet_unavailable',reason:'permission_not_valid_on_chain',
+      zh:'这个钱包的付款授权在链上已失效，暂时不能使用。其他钱包不受影响。',en:'This wallet\'s spend permission is no longer valid on chain, so it is unavailable for now. Other wallets are not affected.'});
+    return {wallet:R.wallet,rec,handle,unavailable:true,unavailableReason:'permission_not_valid_on_chain',engine:()=>null,cfg:null,S,close:()=>{}};}
   const agents=R.agents;
   
   {const {applyAgentRevocations}=await import(G+'src/v5/user-data.mjs');applyAgentRevocations(S,agents);}
   const {reloadRevocations}=await import(G+'src/v5/user-data.mjs');reloadRevocations(KV,agents);
   // multi-instance: an erase on another worker reaches this one within KIPURSE_REVOKE_POLL_MS (default 10 s)
   const revokeTimer=null&&setInterval(()=>{try{const n=reloadRevocations(KV,agents);if(n)OBS.log('agent_revocations_reloaded',{count:n});}catch{}},Number(process.env.KIPURSE_REVOKE_POLL_MS??10000)); // tokens revoked by a past erase stay revoked
-  const cfg={...X.engine,...(SU.name==='v5.3'?{adapter:SU.adapter,trust:SU.trust}:{}),...overrides,...(SU.name==='v5.4'?{adapter:SU.adapter,trust:SU.trust,...await v54Grant(R)}:{}),...(V55ON&&SU.name==='v5.5'?{adapter:SU.adapter,trust:SU.trust,...await v54Grant(R),...await v55Engine(R)}:{}),...R.engineFiles,rpc,atRest:DATA_KEY?ST:undefined,permission:S.permission,ownerSigner:{wallet:R.wallet,ownerIndex:R.ownerIndex??0}};delete cfg.agents;
+  const cfg={...X.engine,...(SU.name==='v5.3'?{adapter:SU.adapter,trust:SU.trust}:{}),...overrides,...(SU.name==='v5.4'?{adapter:SU.adapter,trust:SU.trust,...await v54Grant(R)}:{}),...(V55ON&&SU.name==='v5.5'?{adapter:SU.adapter,trust:SU.trust,...await v54Grant(R),...await v55Engine(R)}:{}),...(V55SON&&SU.name==='v5.5s'?{adapter:SU.adapter,trust:SU.trust,...await v54Grant(R),...await v55Engine(R)}:{}),...R.engineFiles,rpc,atRest:DATA_KEY?ST:undefined,permission:S.permission,ownerSigner:{wallet:R.wallet,ownerIndex:R.ownerIndex??0}};delete cfg.agents;
   delete cfg.attestor;if(V54LIKE(SU.name)&&typeof cfg.signerGrant==='function'&&ATTC)cfg.attestor=ATTC;/* t1241: layered trust only with V5.4 + grant hook + attestor */
   cfg.ownerNotify=ev=>{if(ev&&['auto_paid','merchant_paused'].includes(ev.kind))PUSH.notify(pushTokens(R.wallet),ev).catch(()=>{});};
   // t766: Kipurse dues (fronted onboarding gas etc.) are collected from AI payments too, to the ops account via the vault's owner-set fee slot
@@ -240,23 +315,121 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
   const SGH=SU.name==='v5.4'&&cfg.signerGrant?await (async()=>{const ST=await import(G+'src/v5/signer-trust-v54.mjs');const {randomBytes}=await import('node:crypto');   // t1214: V5.4 + flag only
     return ST.createSignerGrantHook({pub,trust:SU.trust,wallet:R.wallet,store:ST.createGrantStore({get:k=>KV.get(k)??undefined,set:(k,v)=>KV.put(k,v)}),randomNonce:()=>'0x'+randomBytes(32).toString('hex')});})():(V55ON&&SU.name==='v5.5'&&cfg.signerGrant?await (async()=>{const ST=await import(G+'src/v5/signer-trust-v54.mjs');const {randomBytes}=await import('node:crypto');   // t1214: V5.4 + flag only
     return ST.createSignerGrantHook({pub,trust:SU.trust,wallet:R.wallet,store:ST.createGrantStore({get:k=>KV.get(k)??undefined,set:(k,v)=>KV.put(k,v)}),randomNonce:()=>'0x'+randomBytes(32).toString('hex')});})():null);   // t1250: V5.5 + flag only
-  const TA=createPublicTrustApproval({signerGrant:SGH,...(V55ON&&SU.name==='v5.5'?{suite:'v5.5'}:{}),addressCheck:p=>engine?.verifyPayee?.({address:p}),phone:{active:()=>PH.active(),findIndex:x=>PH.findIndex(x),verifyWrapped:async(digest,w)=>String(await pub.readContract({address:R.wallet,abi:WALLET_ABI,functionName:'isValidSignature',args:[digest,w]})).toLowerCase()==='0x1626ba7e'},owner:R.owner,wallet:R.wallet,base:()=>PUBLIC,
+  const TA=createPublicTrustApproval({signerGrant:SGH,...(V55ON&&SU.name==='v5.5'?{suite:'v5.5'}:{}),...(V55SON&&SU.name==='v5.5s'?{suite:'v5.5s'}:{}),addressCheck:p=>engine?.verifyPayee?.({address:p}),phone:{active:()=>PH.active(),findIndex:x=>PH.findIndex(x),verifyWrapped:async(digest,w)=>String(await pub.readContract({address:R.wallet,abi:WALLET_ABI,functionName:'isValidSignature',args:[digest,w]})).toLowerCase()==='0x1626ba7e'},owner:R.owner,wallet:R.wallet,base:()=>PUBLIC,
     ownerApi:{list:()=>O().api.list(O().cap),approve:id=>O().api.approve(O().cap,id),submitSignature:(id,s,o)=>O().api.submitSignature(O().cap,id,s,o),reject:id=>O().api.reject(O().cap,id)},
     verifyTypedData:overrides.verifyTypedData??(a=>pub.verifyTypedData(a)),verifyMessage:overrides.verifyMessage??(a=>pub.verifyMessage(a)),
     script:(()=>{let c;return()=>c??=fs.readFileSync(G+'owner-sign/static/approve-trust.js');})()});
   // READ-ONLY phone session (app main view on mainnet): proves the active phone signer key, then reads state. No writes.
   S.agentLastSeen??={};let seenSaved=0;let SIRI=null;let ONRAMP=null;let APAY=null;let ONRLIM=null;const seen=id=>{S.agentLastSeen[id]=new Date().toISOString();if(Date.now()-seenSaved>60000){seenSaved=Date.now();save();}};
-  const readState=async()=>{const st=await E.status();const p=pol();const tr=O().api.list(O().cap);
+  // decision 272l: the chain part (engine status, ops today, trusted merchants) is cached separately; a read after a LOCAL change rebuilds the
+  // state from the cached chain part + the live local part (agents, AI limits, connect requests, trust requests, ledger rows, purchases...),
+  // without waiting for the chain. The chain part is refreshed in the background.
+  const CHAIN={st:null,ops:undefined,tm:undefined};
+  // decision 275 (owner t1567): records follow the chain within seconds. When the wallet / vault balance seen on chain changes (deposit, Coinbase
+  // purchase, any incoming USDC), or a top-up status says "arrived", the ledger scan skips its 30 s throttle (bounded wait), and the cached
+  // read state is marked stale for the local part, so the next read rebuilds the rows from the fresh ledger without waiting for the chain.
+  const LEDGER_FORCE_WAIT_MS=Number(process.env.KIPURSE_LEDGER_FORCE_WAIT_MS??2000);
+  const ledgerNow=async(why)=>{const t0=Date.now();let to;try{await Promise.race([LED.refresh({force:true}),new Promise(r=>{to=setTimeout(r,LEDGER_FORCE_WAIT_MS);to.unref?.();})]);}catch{}finally{clearTimeout(to);}
+    RSC.localMark='ledger-forced:'+Date.now();try{OBS?.log?.('ledger_forced',{why,ms:Date.now()-t0});}catch{}};
+  const chainPart=async()=>{const st=await E.status();let ops=null;try{const t=await opsToday({pub,vault:R.vault});ops=t.supported?{supported:true,perDayCount:String(t.cap),usedTodayCount:String(t.used),leftCount:String(t.left),resetsAt:t.resetsAt}:{supported:false};}catch{ops=null;}
+    let tm=[];try{const base=await trustedMerchants();try{CHT.refresh().catch(()=>{});const have=new Set(base.map(x=>String(x.domain??'').toLowerCase()));tm=[...base,...CHT.list().filter(x=>!have.has(x.domain))];}catch{tm=base;}}catch{tm=[];}
+    const moved=!!CHAIN.st&&(String(CHAIN.st.usdc)!==String(st.usdc)||String(CHAIN.st.vault?.balance??'')!==String(st.vault?.balance??''));
+    CHAIN.st=st;CHAIN.ops=ops;CHAIN.tm=tm;if(moved)await ledgerNow('balance_changed');return {st,ops,tm};};
+  const readStateFresh=async({chain=null}={})=>{const {st,ops,tm}=chain??await chainPart();const p=pol();const tr=O().api.list(O().cap);
     // t1157: one Siri row (the phone 'siri' row); the empty oauth-siri first-connect record is not listed. Logic lives in src/v5/agent-list.mjs.
     const list=AGL.stateAgents({tokenAgents:agents,oauthAgents:S.oauthAgents,tokens:S.oauth?.tokens,nowS:Date.now()/1000,phoneActive:!!S.phone?.active,siriAgent:S.siriAgent,
       spendOk:()=>EVD.get().authorized===true,siriStopped:()=>E0.mandates?.agents?.().find(x=>x.agentId==='siri')?.stopped,lastSeen:S.agentLastSeen});
-    const purchases=E.listPurchases({limit:50}).map(r=>({purchaseKey:r.purchaseKey,state:r.state,amount:r.amount,fee:r.fee??null,networkFee:r.networkFee??null,payee:r.payee,agent:r.agent,merchant:r.label??r.merchant??null,txHash:r.txHash,createdAt:r.createdAt}));   /* t1281: fees for the app's local fallback (SpendCost)*/
+    const purchases=E.listPurchases({limit:50}).map(r=>({purchaseKey:r.purchaseKey,state:r.state,amount:r.amount,fee:r.fee??null,networkFee:r.networkFee??null,payee:r.payee,agent:r.agent,merchant:r.label??r.merchant??null,txHash:r.txHash,createdAt:r.createdAt}));/* decision 266 (owner t1559): 生活账本 after a move also lists the AI payments of the earlier wallets, from their on-chain ledger rows (display only). */if(PRIORS.length){try{const have=new Set(purchases.map(x=>String(x.txHash??'').toLowerCase()).filter(Boolean));const lin=LINEAGE.map(l=>({wallet:l.wallet,vault:l.vault,transfers:[...(l.wallet===R.wallet?LED.transfers():(lineageTransfers(l)??[])),...LINX.transfers()]}));for(const r of MC.lineageLedger(lin,{owner:R.owner,paymasters:OP.paymasters,ownerPaymasters:OP.ownerPaymasters,feeTo:OP.feeTo})){if(r.kind!=='payment'||r.account!=='wallet'||have.has(String(r.tx).toLowerCase()))continue;have.add(String(r.tx).toLowerCase());const m=/给 (\S+)$/.exec(r.zh??'');purchases.push({purchaseKey:'chain:'+r.tx,state:'paid',amount:String(r.detail?.paid??(-BigInt(r.delta))),fee:null,networkFee:null,payee:m?m[1]:null,agent:'AI',merchant:null,txHash:r.tx,createdAt:new Date(Number(r.t)*1000).toISOString(),...(r.oldWallet?{oldWallet:true}:{})});}purchases.sort((a,b)=>String(b.createdAt??'').localeCompare(String(a.createdAt??'')));}catch{}}   /* t1281: fees for the app's local fallback (SpendCost)*/
     /* t1185 decision 85: today's on-chain operations of the vault (V5.3 only; read-only; null if unknown) */
-    let ops=null;try{const t=await opsToday({pub,vault:R.vault});ops=t.supported?{supported:true,perDayCount:String(t.cap),usedTodayCount:String(t.used),leftCount:String(t.left),resetsAt:t.resetsAt}:{supported:false};}catch{ops=null;}
     return {mode:'MAIN',chainId:8453,explorer:'https://basescan.org',balance:String(st.usdc),ops,reserve:String(st.vault?.balance??0),vault:{address:st.vault?.address,balance:String(st.vault?.balance??0)},
-      paused:!!st.paused,safetyPause:SAFE.paused(R.wallet),textRetentionDays:(()=>{try{RET.maybe();}catch{}return S.textRetentionDays??null;})()/* t1408 */,pausedUntil:String(st.pausedUntil??0),main:{single:String(p.single),daily:String(p.daily)},everyday:(()=>{try{return EVD.get();}catch{return null;}})(),caps:{single:String(p.single),daily:String(p.daily),term:String(p.term),openSingle:String(p.openSingle)/* t1281: today's signed stranger limits, so the limits page keeps them */,openDaily:String(p.openDaily),start:String(S.permission.start),end:String(S.permission.end)},limitsPending:(()=>{try{return LIM.pending();}catch{return null;}})(),holds:(()=>{try{return engine?.listHolds?.()??[];}catch{return [];}})(),ledger:(()=>{try{LED.refresh().catch(ledFail);return LED.view({wallet:String(st.usdc),vault:String(st.vault?.balance??0)}).rows.map(r=>{if(r.kind!=='payment')return r;let o=null;try{o=engine?.orderForTx?.(r.tx)??null;}catch{}return o?{...r,order:o}:r;});}catch{return [];}})(),
+      paused:!!st.paused,safetyPause:SAFE.paused(R.wallet),textRetentionDays:(()=>{try{RET.maybe();}catch{}return S.textRetentionDays??null;})()/* t1408 */,pausedUntil:String(st.pausedUntil??0),main:{single:String(p.single),daily:String(p.daily)},everyday:(()=>{try{return EVD.get();}catch{return null;}})(),caps:{single:String(p.single),daily:String(p.daily),term:String(p.term),openSingle:String(p.openSingle)/* t1281: today's signed stranger limits, so the limits page keeps them */,openDaily:String(p.openDaily),start:String(S.permission.start),end:String(S.permission.end)},limitsPending:(()=>{try{return LIM.pending();}catch{return null;}})(),holds:(()=>{try{return engine?.listHolds?.()??[];}catch{return [];}})(),ledgerComplete:(()=>{try{return LED.complete();}catch{return null;}})()/* t1585 Claude #187 (decision 132): false while older records are still loading (backfill in steps) or the last scan failed; the rows below are then not the full history */,ledger:(()=>{try{LED.refresh().catch(ledFail);const cur={wallet:String(st.usdc),vault:String(st.vault?.balance??0)};let rows;if(PRIORS.length){LINX.refresh().catch(()=>{});const LX=LINX.transfers();const lin=LINEAGE.map(l=>({wallet:l.wallet,vault:l.vault,transfers:[...(l.wallet===R.wallet?LED.transfers():(lineageTransfers(l)??[])),...LX]}));rows=MC.withLineageBalances(MC.lineageLedger(lin,{owner:R.owner,paymasters:OP.paymasters,names:{[String(R.owner).toLowerCase()]:'你的 Base Account'},ownerPaymasters:OP.ownerPaymasters,feeTo:OP.feeTo}),cur).reverse().slice(0,200);}else rows=LED.view(cur).rows;return rows.map(r=>{if(r.kind!=='payment')return r;let o=null;try{o=engine?.orderForTx?.(r.tx)??null;}catch{}return o?{...r,order:o}:r;});}catch{return [];}})(),
       spent:{today:String(st.todaySpent),term:String(st.termSpent)},setup:{active:true,wallet:R.wallet,owner:R.owner,human:{perPayment:(Number(p.single)/1e6).toString(),perDay:(Number(p.daily)/1e6).toString(),termTotal:(Number(p.term)/1e6).toString()}},
-      agents:list,purchases,trustRequests:{pending:tr.pending.filter(r=>!String(r.agentId??'').startsWith('owner-ask:')).map(r=>({...r,chainId:8453,chain:'base'}))},connectRequests:OA.pendingList(),payeeBook:(()=>{try{return (engine?.addressBook?.()??[]).filter(x=>x.status!=='new').slice(0,50).map(x=>({name:x.name,address:x.address,status:x.status}));}catch{return [];}})(),/* t1158: names Siri may say (server resolves them again) */phone:{fingerprint:PH.active()?.fingerprint??null},trustedMerchants:await trustedMerchants()};};
+      agents:list,purchases,trustRequests:{pending:tr.pending.filter(r=>!String(r.agentId??'').startsWith('owner-ask:')).map(r=>({...r,chainId:8453,chain:'base'}))},connectRequests:OA.pendingList(),payeeBook:(()=>{try{return (engine?.addressBook?.()??[]).filter(x=>x.status!=='new').slice(0,50).map(x=>({name:x.name,address:x.address,status:x.status}));}catch{return [];}})(),/* t1158: names Siri may say (server resolves them again) */phone:{fingerprint:PH.active()?.fingerprint??null},trustedMerchants:tm,priorWallets:PRIORS.map(p=>({wallet:getAddress(p.wallet),vault:p.vault?getAddress(p.vault):null,suite:p.suite??null}))};};
+  /* decision 268 (owner t1560): reads answered from the LAST computed state (memory), refreshed in the background. The read path never waits
+     for the chain once one state exists; the tenant computes it once while it is built (below), so even the first read is local.
+     A failed refresh keeps the last good state (never 「查询不到」). */
+  const RSC={last:null,at:0,busy:null,err:null,hits:0,fresh:0,disk:false,mark:null,stale:0,waited:0,snapOk:false,localMark:null,linMark:null,linComplete:false,readAt:0};
+  const rscLocalMark=()=>{let n=0;try{n=Number(engine?.ledger?.db?.prepare('SELECT total_changes() AS n').get()?.n??0);}catch{}return `${n}|${R.saves??0}|${KVGEN.n}`;};   // local changes only (ledger writes, state saves, KV writes)
+  const rscLinMark=()=>LINX?`${LINX.scannedTo()}|${LINX.transfers().length}`:'-';   // lineage (earlier-wallet) scan progress
+  const rscMark=()=>`${rscLocalMark()}|${rscLinMark()}`;   // decision 269: lineage scan progress is part of the mark, so a cached read is recomputed once the lineage scan adds the move row
+  const RSC_FILE=join(TDIR(R.wallet),'read-state-cache.json');
+  // decision 268: survives a server restart: the last computed state is kept on disk (tenant dir) and loaded synchronously at build.
+  try{const j=JSON.parse(fs.readFileSync(RSC_FILE,'utf8'));if(j&&j.state&&typeof j.state==='object'){RSC.last=j.state;RSC.at=Number(j.at??0);RSC.disk=true;
+    // decision 272l: chain part rebuilt from the disk snapshot (balance, reserve, vault, paused, spent, ops, trusted merchants)
+    try{const s=j.state;CHAIN.st={usdc:s.balance,vault:{address:s.vault?.address,balance:s.vault?.balance??s.reserve},paused:s.paused,pausedUntil:s.pausedUntil,todaySpent:s.spent?.today,termSpent:s.spent?.term};CHAIN.ops=s.ops??null;CHAIN.tm=Array.isArray(s.trustedMerchants)?s.trustedMerchants:[];}catch{}
+    // decision 272b: a snapshot read from disk at build is a usable disk snapshot (Claude #147 (1): reads before the warm-up answer from it).
+    RSC.snapOk=true;RSC.linComplete=j.lineageComplete===true;
+    // counters restart at 0 in a new process: the disk snapshot counts as current for LOCAL changes at build
+    RSC.localMark=rscLocalMark();RSC.linMark=rscLinMark();RSC.mark=rscMark();
+    // decision 269: a disk snapshot written before the lineage scan finished (no move row) is not current for the lineage: refresh in the background.
+    if(LINX&&(j.lineageScannedTo==null||Number(j.lineageScannedTo)<LINX.scannedTo()))RSC.linMark='stale-lineage';}}catch{}
+  const RSC_MAX_AGE=Number(process.env.KIPURSE_READ_STATE_REFRESH_MS??3000);
+  const RSC_ACTIVE_MS=Number(process.env.KIPURSE_READ_STATE_ACTIVE_MS??120000);   // t1584 decision 290 (3)a
+  const RSC_IDLE_MS=Number(process.env.KIPURSE_READ_STATE_IDLE_MS??60000);
+  const READ_CHAIN_WAIT_MS=Number(process.env.KIPURSE_READ_CHAIN_WAIT_MS??400);   // decision 272n: short bound for refreshing the chain part of a stale read
+  const LINEAGE_READ_WAIT_MS=Number(process.env.KIPURSE_LINEAGE_STARTUP_MS??20000);   // decision 272b: bound for waiting on the lineage scan when no usable snapshot exists
+  const rscRefresh=()=>{if(RSC.busy)return RSC.busy;const l0=rscLocalMark(),x0=rscLinMark();const linP=LINX?LINX.caughtUp().catch(()=>false):Promise.resolve(true);
+    RSC.busy=readStateFresh().then(async v=>{const linDone=LINX?(RSC.linComplete||await linP):true;
+      // decision 272c: never replace a usable disk snapshot by a state computed while the lineage scan is incomplete / failed (server rehearsal 13:51 CT:
+      // public RPC refused eth_getLogs -> scan failed -> the snapshot with today's move row was overwritten by one without it). Keep the previous
+      // lineage rows (move rows + earlier-wallet rows) and trusted merchants that the new state lacks; everything else comes from the new state.
+      if(LINX&&!linDone&&RSC.snapOk&&RSC.last&&typeof RSC.last==='object'){v=rscKeepSnapshotLineage(RSC.last,v);}
+      // decision 272k: a state computed while the lineage scan is incomplete, with no usable snapshot, is not published: the first read then waits
+      // (bounded) for the lineage scan and computes, so it already has the move row (decision 269).
+      if(LINX&&!linDone&&!RSC.snapOk){return v;}
+      RSC.last=v;RSC.at=Date.now();RSC.localMark=l0;RSC.linMark=x0;RSC.mark=`${l0}|${x0}`;RSC.err=null;
+      if(linDone){RSC.linComplete=true;RSC.snapOk=true;}
+      try{fs.writeFileSync(RSC_FILE+'.tmp',JSON.stringify({at:RSC.at,mark:RSC.mark,lineageScannedTo:LINX?LINX.scannedTo():null,lineageComplete:RSC.linComplete,state:v}));fs.renameSync(RSC_FILE+'.tmp',RSC_FILE);}catch{}return v;})
+      .catch(e=>{RSC.err=String(e?.shortMessage??e?.message??e).slice(0,80);throw e;}).finally(()=>{RSC.busy=null;});return RSC.busy;};
+  const rscRowKey=r=>`${r?.tx??r?.txHash??''}:${r?.kind??''}:${r?.block??''}:${r?.account??''}:${r?.delta??''}`;
+  const rscKeepSnapshotLineage=(prev,next)=>{try{const out={...next};
+      if(Array.isArray(prev.ledger)&&Array.isArray(next.ledger)){const have=new Set(next.ledger.map(rscRowKey));const loose=r=>`${r?.kind??''}:${r?.block??''}`;const haveLoose=new Set(next.ledger.map(loose));
+        const add=prev.ledger.filter(r=>!have.has(rscRowKey(r))&&!haveLoose.has(loose(r))&&(r?.kind==='move'||r?.oldWallet));
+        if(add.length)out.ledger=[...next.ledger,...add].sort((a,b)=>Number(b?.block??0)-Number(a?.block??0));}
+      if(Array.isArray(prev.trustedMerchants)&&Array.isArray(next.trustedMerchants)){const have=new Set(next.trustedMerchants.map(x=>String(x?.domain??'').toLowerCase()));const add=prev.trustedMerchants.filter(x=>!have.has(String(x?.domain??'').toLowerCase()));
+        if(add.length)out.trustedMerchants=[...next.trustedMerchants,...add];}
+      return out;}catch{return next;}};
+  const rscWaitLineage=async()=>{if(!LINX)return;let to;try{await Promise.race([LINX.refresh({force:true}),new Promise(r=>{to=setTimeout(r,LINEAGE_READ_WAIT_MS);to.unref?.();})]);}catch{}finally{clearTimeout(to);}};
+  // decision 268: a read never returns a state computed BEFORE a local change (state save, ledger write, KV write): if the LOCAL change mark moved, recompute first.
+  // Chain-only changes (external deposits) still arrive via the background refresh (<= RSC_MAX_AGE).
+  // decision 272 (Claude #147 (1)) + decision 272b: once a USABLE state exists (a disk snapshot loaded at build, or a state computed after the lineage scan
+  // finished), a read never waits for the lineage scan / chain: a lineage-only change starts a background refresh and the last good state is
+  // returned (milliseconds, never empty). If NO usable state exists yet (no disk snapshot, and the in-memory state was computed before the lineage
+  // scan finished), the read waits for the lineage scan (bounded by KIPURSE_LINEAGE_STARTUP_MS) and recomputes, so the first read already has the
+  // move row and the old history (decision 269). Listen is never delayed by any of this (warm-up runs in the background).
+  // decision 272j (owner t1563 (3) / Claude #148): once ANY state exists in memory (RSC.last: a disk snapshot loaded at build, or an earlier
+  // computation), a read returns it immediately and never waits for a change marker, the lineage scan or the chain. Changed marks only start a
+  // background refresh; writes trigger one too (rscRefreshAfterWrite). Only when no state exists at all does the read compute one.
+  // decision 272l (owner t1563 (3)): a read after a LOCAL change (AI connect / limits / connect request / payment recorded locally...) does not return the
+  // older state and does not wait for the chain either: it rebuilds the state from the cached chain part + the live local part (local only, ms).
+  // Only when the chain part is not cached yet does it fall back to the last state + background refresh.
+  const readState=async()=>{RSC.readAt=Date.now();if(RSC.last){RSC.hits++;
+      const localChanged=RSC.localMark!==rscLocalMark();
+      const ageStale=Date.now()-RSC.at>RSC_MAX_AGE;
+      if(localChanged||(!!LINX&&RSC.linMark!==rscLinMark())||ageStale)rscRefresh().catch(()=>{});
+      // decision 272n: a read of a state older than RSC_MAX_AGE (3 s), or a read after a LOCAL change, gives the chain part a SHORT bounded chance
+      // (KIPURSE_READ_CHAIN_WAIT_MS, default 400 ms) to be refreshed, so the balance / paused flag after a payment or resume is current.
+      // If the chain does not answer in time, the cached chain part is used (never waits longer, never empty). No lineage wait when a state exists.
+      if(localChanged&&CHAIN.st){let to;   // decision 272n: only after a LOCAL change (a payment / resume through this server); an old snapshot alone never makes a read wait (t1563 (3))
+        const fresh=chainPart().catch(()=>null);
+        const cp=await Promise.race([fresh,new Promise(r=>{to=setTimeout(()=>r(null),READ_CHAIN_WAIT_MS);to.unref?.();})]);clearTimeout(to);
+        const l0=rscLocalMark();try{let v=await readStateFresh({chain:cp??{st:CHAIN.st,ops:CHAIN.ops,tm:CHAIN.tm}});
+          const keepLin=!!(LINX&&!RSC.linComplete&&RSC.snapOk&&RSC.last);
+          if(keepLin)v=rscKeepSnapshotLineage(RSC.last,v);   // decision 272c: keep the snapshot's lineage rows (move rows, earlier-wallet rows) and trusted merchants
+          // only a state whose lineage is complete (or that has no lineage) may replace the cached state; otherwise the snapshot stays the cached state
+          if(cp&&!keepLin){RSC.at=Date.now();RSC.last=v;}
+          return v;
+          RSC.localSeen=l0;return v;}catch{return RSC.last;}}
+      return RSC.last;}
+    RSC.fresh++;await rscWaitLineage();try{const v=await rscRefresh();if(!RSC.last&&v)return v;return RSC.last??v;}catch(e){if(RSC.last)return RSC.last;throw e;}};
+  const readStateRefreshSoon=()=>{rscRefresh().catch(()=>{});};
+  const readStatePersist=async()=>{await rscWaitLineage();return rscRefresh();};   // decision 272b: startup warm-up: finish lineage (bounded), recompute through the cache, persist the disk snapshot
+  /* t1584 decision 290 (3)a: the 3 s background refresh runs only while this tenant was read in the last KIPURSE_READ_STATE_ACTIVE_MS (2 min): it was
+     ~12 chain reads every 3 s per loaded tenant around the clock, read or not (prod 131: public RPC throttled -> ledger_scan_failed).
+     Without a recent reader it refreshes every KIPURSE_READ_STATE_IDLE_MS (60 s), so a read never waits (t1563 (3)) and is at most ~60 s old after an idle period. */
+  {const t=setInterval(()=>{const active=Date.now()-RSC.readAt<RSC_ACTIVE_MS;if(active||Date.now()-RSC.at>=RSC_IDLE_MS)rscRefresh().catch(()=>{});},Math.max(1000,RSC_MAX_AGE));t.unref?.();}
+  rscRefresh().catch(()=>{});   // warm while the tenant is built (not awaited: build never waits for the chain here)
+  const readStateCacheInfo=()=>({has:!!RSC.last,ageMs:RSC.last?Date.now()-RSC.at:null,hits:RSC.hits,fresh:RSC.fresh,waitedForChange:RSC.waited,error:RSC.err});
   /* t1241 decision 111: the owner's trusted merchant DOMAINS (V5.4 grants), read-only for the app: caps, expiry, who signs its orders, auto-pay paused */
   async function trustedMerchants(){if(!V54LIKE(SU.name)||!cfg.signerGrant)return [];try{const STm=await import(G+'src/v5/signer-trust-v54.mjs');const GS=STm.createGrantStore({get:k=>KV.get(k)??undefined,set:(k,v)=>KV.put(k,v)});
       const paused=new Map((E0.layeredTrust?.pausedDomains?.()??[]).map(x=>[x.domain,x]));const nowS=Math.floor(Date.now()/1000);const out=[];
@@ -383,6 +556,16 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
   function forgetIdx(kind,key){try{if(IDX.get(kind,key)===String(R.wallet).toLowerCase())IDX.del(kind,key);indexed.delete(kind+'\u0000'+key);}catch{}}
   const unindex=()=>{for(const e of indexed){const [kind,key]=e.split('\u0000');if(IDX.get(kind,key)===String(R.wallet).toLowerCase())IDX.del(kind,key);}indexed.clear();};reindex();
   async function handle(req,res,u,j){
+    // decision 261 (Claude #138): the owner's phone session (the existing owner authentication, PS.check) reads the PUBLIC executor address the server
+    // prepared for the predicted v5.5s wallet. Only {newWallet, executor}; GET only. The local-only path in router.mjs stays for server-side reads.
+    if(u.pathname==='/owner/move-v55s-executor'){if(req.method!=='GET')return j(405,{error:'method_not_allowed'});
+      // Claude #139 / #141 (decision 263, decision 265): only a tenant whose R.owner is the owner Base Account answers; any other tenant -> 404.
+      // The old check compared R.wallet with legacy() (the publicPath:'' record), which on live is the retired 0x5150, so the owner's own
+      // current tenant (now 0x9c3e, v5.5s) got 404. Retired wallets are never served as a tenant (tenancy followMoved), so this is the
+      // owner's current wallet. Still GET only, still needs the owner's phone session (PS.check).
+      if(!X.ownerBaseAccount||!R.owner||String(R.owner).toLowerCase()!==String(X.ownerBaseAccount).toLowerCase())return j(404,{error:'not_found'});
+      if(!PS.check(req))return j(401,{error:'phone_session_required'});
+      const v=MOVE_EXEC.v;return v?j(200,{newWallet:v.newWallet,executor:v.executor}):j(404,{error:'not_prepared'});}
     try{if(u.pathname.startsWith('/onboard')){if(await ONB.handle(req,res,u,{readBody:readJson,ip:String(req.headers['cf-connecting-ip']??req.socket.remoteAddress??'')}))return;}
       if(u.pathname.startsWith('/.well-known/oauth-')||u.pathname.startsWith('/oauth/')||(req.method==='OPTIONS'&&u.pathname==='/mcp')){
         const ip=String(req.headers['cf-connecting-ip']??req.socket.remoteAddress??'');if(await OA.handle(req,res,u,{readBody:readJson,ip}))return;return j(404,{error:'not_found'});}
@@ -392,11 +575,11 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
       if(u.pathname.startsWith('/owner/emergency')){const ip=String(req.headers['cf-connecting-ip']??req.socket.remoteAddress??'');if(await EM.handle(req,res,u,{readBody:readJson,ip}))return;}
       if(u.pathname.startsWith('/owner/withdraw')){const ip=String(req.headers['cf-connecting-ip']??req.socket.remoteAddress??'');if(await WD.handle(req,res,u,{readBody:readJson,ip}))return;}
       if(u.pathname.startsWith('/owner/limits')){const ip=String(req.headers['cf-connecting-ip']??req.socket.remoteAddress??'');if(await LIM.handle(req,res,u,{readBody:readJson,ip}))return;}
-      if(u.pathname.startsWith('/phone/onramp/applepay')&&req.method==='POST'){if(!PS.check(req))return j(401,{error:'phone_session_required'});APAY??=(await import(G+'src/v5/onramp.mjs')).createApplePay({kv:KV,log:(e,d)=>{try{console.log(JSON.stringify({t:new Date().toISOString(),event:e,...d}));}catch{}}});const b=await readJson(req).catch(()=>({}));const ip=String(req.headers['cf-connecting-ip']??'');const w=R.wallet;const p=u.pathname.slice('/phone/onramp/applepay'.length);
-        try{if(p==='/embedded'){const g=await PGATE(R.owner,b?.lang==='zh'?'zh':String(req.headers['x-kp-lang']??'')==='zh'?'zh':'en');if(g)return j(g[0],g[1]);}if(p===''||p==='/info'||p==='/verify/start'||p==='/verify/submit'||p==='/order')return j(503,{ok:false,error:'applepay_unavailable',noMoneyMoved:true,message:'Not available right now. No money moved. 暂不可用，钱没有动。'});/* t1388 + t1397 (decision 183): old guest-checkout routes and /info closed (112 clients get this clean error; no masked phone / email is ever returned) */if(p==='/embedded'){ONRLIM??=(await import(G+'src/v5/onramp.mjs')).sessionLimiter();if(!ONRLIM(w))return j(429,{ok:false,error:'rate_limited',noMoneyMoved:true,message:'Too many attempts. No money moved. 次数太多，钱没有动。'});/* t1401 S1: 10 / 10 min per wallet, before Coinbase or onrampo: */const [st,o]=await APAY.orderEmbedded(w,{amount:b?.amount,clientIp:ip});return j(st,o);}if(p==='/status'){const [st,o]=await APAY.status(w,String(b?.ref??''));return j(st,o);}}catch{return j(502,{ok:false,error:'applepay_unavailable'});}return j(404,{error:'not_found'});}
+      if(u.pathname.startsWith('/phone/onramp/applepay')&&req.method==='POST'){if(!PS.check(req))return j(401,{error:'phone_session_required'});/* t1528: no email / sandbox session type exists here; only a phone session reaches this route, and it must pass the Coinbase Verified gate below */APAY??=(await import(G+'src/v5/onramp.mjs')).createApplePay({kv:KV,log:(e,d)=>{try{console.log(JSON.stringify({t:new Date().toISOString(),event:e,...d}));}catch{}}});const b=await readJson(req).catch(()=>({}));const ip=String(req.headers['cf-connecting-ip']??'');const w=R.wallet;const p=u.pathname.slice('/phone/onramp/applepay'.length);
+        try{if(p==='/embedded'){const g=await PGATE(R.owner,b?.lang==='zh'?'zh':String(req.headers['x-kp-lang']??'')==='zh'?'zh':'en');if(g)return j(g[0],g[1]);}if(p===''||p==='/info'||p==='/verify/start'||p==='/verify/submit'||p==='/order')return j(503,{ok:false,error:'applepay_unavailable',noMoneyMoved:true,message:'Not available right now. No money moved. 暂不可用，钱没有动。'});/* t1388 + t1397 (decision 183): old guest-checkout routes and /info closed (112 clients get this clean error; no masked phone / email is ever returned) */if(p==='/embedded'){ONRLIM??=(await import(G+'src/v5/onramp.mjs')).sessionLimiter();if(!ONRLIM(w))return j(429,{ok:false,error:'rate_limited',noMoneyMoved:true,message:'Too many attempts. No money moved. 请求太频繁，钱没有动。'});/* t1401 S1: 10 / 10 min per wallet, before Coinbase or onrampo: */const [st,o]=await APAY.orderEmbedded(w,{amount:b?.amount,clientIp:ip});return j(st,o);}if(p==='/status'){const [st,o]=await APAY.status(w,String(b?.ref??''));return j(st,o);}}catch{return j(502,{ok:false,error:'applepay_unavailable'});}return j(404,{error:'not_found'});}
       if(u.pathname==='/phone/onramp/status'&&req.method==='POST'){if(!(PS.checkRead?PS.checkRead(req):PS.check(req)))return j(401,{error:'phone_session_required'});// t864: read grant ok (status of a deposit to this wallet only)
-      ONRAMP??=(await import(G+'src/v5/onramp.mjs')).createOnramp({kv:KV,log:(e,d)=>{try{console.log(JSON.stringify({t:new Date().toISOString(),event:e,...d}));}catch{}},balanceOf:a=>pub.readContract({address:X.token,abi:parseAbi(['function balanceOf(address) view returns (uint256)']),functionName:'balanceOf',args:[a]})});const b=await readJson(req).catch(()=>({}));const [st,out]=await ONRAMP.check(R.wallet,String(b?.ref??''));return j(st,out);}
-      if(u.pathname==='/phone/onramp/session'&&req.method==='POST'){if(!(PS.checkRead?PS.checkRead(req):PS.check(req)))return j(401,{error:'phone_session_required'});return j(503,{ok:false,error:'onramp_unavailable',noMoneyMoved:true,message:'Not available right now. No money moved. 暂不可用，钱没有动。'});}// t1388 (decision 175/#177): hosted Coinbase session closed - it could leave USDC in a Coinbase account
+      ONRAMP??=(await import(G+'src/v5/onramp.mjs')).createOnramp({kv:KV,log:(e,d)=>{try{console.log(JSON.stringify({t:new Date().toISOString(),event:e,...d}));}catch{}},balanceOf:a=>pub.readContract({address:X.token,abi:parseAbi(['function balanceOf(address) view returns (uint256)']),functionName:'balanceOf',args:[a]})});const b=await readJson(req).catch(()=>({}));const [st,out]=await ONRAMP.check(R.wallet,String(b?.ref??''));if(st===200&&out?.state==='arrived')await ledgerNow('onramp_arrived');/* decision 275 */return j(st,out);}
+      if(u.pathname==='/phone/onramp/session'&&req.method==='POST'){if(!(PS.checkRead?PS.checkRead(req):PS.check(req)))return j(401,{error:'phone_session_required'});const w=R.wallet;/* t1528: phone session only; no email / sandbox session type */const b=await readJson(req).catch(()=>({}));const ip=String(req.headers['cf-connecting-ip']??'');/* t1488s (owner 10:12 PM CT 12-01): Hosted web top-up is hard-closed on production whatever HEADLESS is; only sandbox reaches session() (403, no Coinbase call). */if((await import(G+'src/v5/onramp.mjs')).hostedMode(ENV)==='off')return j(503,{ok:false,error:'hosted_disabled',noMoneyMoved:true,message:'网页版充值已关闭，请在 App 里用 Apple Pay 充值。钱没有动。 / Web top-up is closed. Use Apple Pay in the app. No money moved.'});{const g=await PGATE(R.owner,b?.lang==='zh'?'zh':String(req.headers['x-kp-lang']??'')==='zh'?'zh':'en');if(g)return j(g[0],g[1]);}ONRAMP??=(await import(G+'src/v5/onramp.mjs')).createOnramp({kv:KV,log:(e,d)=>{try{console.log(JSON.stringify({t:new Date().toISOString(),event:e,...d}));}catch{}},balanceOf:a=>pub.readContract({address:X.token,abi:parseAbi(['function balanceOf(address) view returns (uint256)']),functionName:'balanceOf',args:[a]})});/* decision 273: same balanceOf as the status route, so whichever route creates ONRAMP first, the hosted purchase status can fall back to this wallet's on-chain balance */ONRLIM??=(await import(G+'src/v5/onramp.mjs')).sessionLimiter();if(!ONRLIM(w))return j(429,{ok:false,error:'rate_limited',noMoneyMoved:true,message:'Too many attempts. No money moved. 请求太频繁，钱没有动。'});try{const [st,o]=await ONRAMP.session(w,{amount:b?.amount,clientIp:ip});return j(st,o);}catch{return j(502,{ok:false,error:'onramp_unavailable',noMoneyMoved:true});}}
       if(u.pathname==='/phone/push/register'&&req.method==='POST'){if(!PS.check(req))return j(401,{error:'phone_session_required'});const b=await readJson(req).catch(()=>({}));const [pc,po]=registerPushToken(pushTokens(R.wallet),b);if(pc!==200)return j(pc,po);OBS.log('push_register',{enabled:PUSH.enabled,replaced:po.replaced});return j(200,{ok:true,pushEnabled:PUSH.enabled});}
       /* t1240 decision 110 F1 (security review): starting "add this phone" needs proof of the owner - a live phone session of this wallet (the current
          Face ID phone replacing / upgrading its key), OR this exact key was just signed in with the owner's Coinbase account (sign-in "bind" read
@@ -404,8 +587,11 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
       if(u.pathname==='/phone/enroll'&&req.method==='POST'){const b=await readJson(req).catch(()=>({}));
         const g=KV.get(kvKey('readgrant',R.wallet,'phone'));let grantOk=false;try{grantOk=!!g&&(!g.exp||g.exp>Date.now())&&BigInt(g.x)===BigInt(String(b?.x))&&BigInt(g.y)===BigInt(String(b?.y));}catch{grantOk=false;}
         if(!grantOk&&!PS.check(req)){OBS.log('phone_enroll_refused',{reason:'no_owner_proof'});return j(401,{error:'sign_in_first',detail:'先在这台手机上用 Coinbase 登录，再添加这台手机 / Sign in with Coinbase on this phone first, then add it.'});}
-        if(await PH.handle(req,res,u,{readBody:async()=>b}))return;}
-      if(u.pathname.startsWith('/phone/')){if(await PH.handle(req,res,u,{readBody:readJson}))return;}
+        if(await PH.handle(req,res,u,{readBody:async()=>b})){if(R.KC)await R.KC.settle().catch(()=>null);/* KIP-PQA: a key already on chain becomes active here */return;}}
+      /* KIP-PQA decision 286: only this tenant's own phone session may open / read / cancel a key change (Claude #158 (1)) */
+      if(u.pathname.startsWith('/phone/keychange/')){if(!PS.check(req))return j(401,{error:'phone_session_required'});if(!R.KC)return j(404,{error:'not_available'});const b=req.method==='POST'?await readJson(req).catch(()=>({})):null;
+        const o=await R.KC.http({method:req.method,path:u.pathname,query:Object.fromEntries(u.searchParams),body:b,req,auth:q=>!!PS.check(q)});if(o)return j(o[0],o[1]);}
+      if(u.pathname.startsWith('/phone/')){if(await PH.handle(req,res,u,{readBody:readJson})){if(u.pathname==='/phone/enroll/confirm'&&R.KC)await R.KC.settle().catch(()=>null);/* KIP-PQA: notice the new key at once */return;}}
       if(u.pathname==='/approve/trust'||u.pathname.startsWith('/approve/trust/')||u.pathname==='/approve/trust.js'){const ip=String(req.headers['cf-connecting-ip']??req.socket.remoteAddress??'');if(await TA.handle(req,res,u,{readBody:readJson,ip}))return;}
       if(u.pathname==='/mcp'){const tok=String(req.headers.authorization??'').replace(/^Bearer\s+/i,'')||String(req.headers['x-api-key']??'');
         let a=agents?.length?resolveAgent(agents,tok):(fork&&req.headers['x-agent-id']?{id:String(req.headers['x-agent-id'])}:null);
@@ -442,6 +628,8 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
           const {CATEGORIES,purposeName}=await import(G+'src/v5/mandates.mjs');/* ONE LIMIT (t592): no per-category setup; the wallet limit is the only limit */
           return j(200,{allowances:M.list(),overall:M.overall(),categories:CATEGORIES.map(k=>({key:k,zh:purposeName(k,true),en:purposeName(k,false)})),proposals:M.proposals().filter(p=>{if(!p?.ask)return true;let a=null;try{a=E0.ownerAsks?.get(p.id);}catch{}if(a?.state==='expired'){try{M.expire?.(p.id);}catch{}return false;}return true;}/* t1259 decision 129: a card whose payment request can no longer be paid leaves the home screen */).map(p=>{if(!p?.ask)return p;let sp=null;try{sp=E0.ownerAsks?.get(p.id)?.spec??null;}catch{sp=null;}/* t1241: the card shows 信任 <domain> and whether the merchant signs */return sp?.signerMerchant&&sp?.signer?{...p,ask:{...p.ask,trustDomain:String(sp.signerMerchant),merchantSigned:sp.attested===true?sp.merchantSigned===true:true}}:p;}),agents:ags.map(a=>({...a,...(caps.get(a.id)??{stopped:false})})),defaults:[],purposes:Object.fromEntries(Object.entries(PURPOSES).map(([k,v])=>[k,{zh:v.zh,en:v.en}])),askTrust:(()=>{try{return E0.ownerAsks?.recentTrust?.()??[];}catch{return [];}})()/* t1243 decision 113: the background trust result of recent "trust" answers */});}
         if(u.pathname==='/safety/mandates/draft'&&req.method==='POST'){const b=await readJson(req).catch(()=>({}));try{const p=M.propose({items:Array.isArray(b?.items)?b.items:[],by:'owner',reason:'owner app'});OBS.log('mandate_draft',{n:p.items.length});return j(200,p);}catch(e){return j(400,{error:e.code??'bad_items',detail:scrubUrls(e.message).slice(0,200)});}}
+        if(R.KC&&req.method==='POST'&&(u.pathname==='/safety/mandates/ask-prepare'||u.pathname==='/safety/mandates/approve')){await R.KC.settle().catch(()=>null);   // KIP-PQA: no Face ID approval while the key is moving
+          if(R.KC.status().status==='changing')return j(409,{error:'key_change_in_progress',retryAfterSec:30,say_to_user:'正在换手机钥匙，几分钟后会自动继续。/ Moving to the new phone key. Payments will continue on their own in a few minutes.'});}
         if(u.pathname==='/safety/mandates/ask-prepare'&&req.method==='POST'){const b=await readJson(req).catch(()=>({}));const [st,o]=await OASK.prepare(b);return j(st,o);}
         if(u.pathname==='/safety/mandates/ask-cancel'&&req.method==='POST'){const b=await readJson(req).catch(()=>({}));const [st,o]=OASK.cancel(b);return j(st,o);}
         if(u.pathname==='/safety/mandates/approve'&&req.method==='POST'){const b=await readJson(req).catch(()=>({}));if(E0.ownerAsks?.get(String(b?.id??''))){const [st,o]=await OASK.approve(b);return j(st,o);}/* t1170: owner ask card */const a=PH.active();if(!a)return j(409,{error:'no_phone_signer'});
@@ -486,14 +674,16 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
           detail:{zh:`还差一步：在 Coinbase 确认一笔，解除链上暂停。手续费 ${ft} USDC，从启付钱包扣。`,en:`One more step: confirm one transaction in Coinbase to lift the on-chain pause. Network fee ${ft} USDC, from your Kipurse wallet.`}});}
       if(u.pathname.startsWith('/v1/')){/* t1161 (decision 78): an AI using the REST API with its agent key is "used" too */const va=resolveAgent(agents,String(req.headers.authorization??'').replace(/^Bearer /,''));if(va)seen(va.id);return v1.emit('request',req,res);}return j(404,{error:'not_found'});}catch(e){try{j(500,{error:'error'});}catch{}}
   }
-  if(ownerSurface)await ownerSurface.listen();
+  // decision 269: a listen error (e.g. EADDRINUSE) used to leave this promise pending forever (startup hang). Reject instead.
+  if(ownerSurface&&!LOCK)await new Promise((res,rej)=>{const sv=ownerSurface.server;const onErr=e=>{sv?.off?.('error',onErr);rej(e);};sv?.once?.('error',onErr);
+    ownerSurface.listen().then(v=>{sv?.off?.('error',onErr);res(v);},rej);});
   // t784: restored-from-backup data must not bring an erased user back (tombstones live outside data/, see user-data.mjs)
   try{const r=await applyTombstone({tomb:TOMB,wallet:R.wallet,erasedAt:S.erasedAt,erase:w=>ERASE.erase(w),mark:t=>{S.erasedAt=t;save();}});OBS.log('tombstone_check',{reason:r,count:TOMB.count()});}
   catch(e){OBS.log('tombstone_check',{reason:'error'});if(!fork&&ENV.KIPURSE_TOMBSTONE_STRICT!=='0')throw e;}
   /* t1408c (review MEDIUM): did a request really change this wallet? ledger writes (total_changes on the engine's connection) or a state save.
      Used by the router so that only real changes send a silent push (not session challenges, read-only agent calls, OAuth redirects). */
   const changeMark=()=>{let n=0;try{n=Number(engine?.ledger?.db?.prepare('SELECT total_changes() AS n').get()?.n??0);}catch{}return `${n}|${R.saves??0}`;};
-  return {wallet:R.wallet,rec,handle,changeMark,saveState:()=>save(),reindex,unindex,PH,PS,OA,ONB,ERASE,OPAY,LIM,S,agents,engine:()=>engine,cfg,readState,ownerSurface,
+  return {wallet:R.wallet,rec,handle,changeMark,saveState:()=>save(),reindex,unindex,PH,PS,OA,ONB,ERASE,OPAY,LIM,S,agents,engine:()=>engine,cfg,readState,readStateFresh,readStatePersist,readStateRefreshSoon,readStateCacheInfo,lineage:LINX,ownerSurface,
     revocations:()=>reloadRevocations(KV,agents),close:()=>{try{ownerSurface?.close();}catch{}try{engine?.ledger?.db?.close?.();}catch{}}};}
   // ---- global (tenant-less) surface: wallet discovery + new-user onboarding ----
   const {p256VerifyDigest:pv}=await import(G+'src/v5/phone-signer.mjs');const {hashMessage}=await import('viem');
@@ -525,7 +715,15 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
     const A=getAddress(SV.V55.adapter);const [c,t,f]=await Promise.all([pub.getCode({address:A}),pub.readContract({address:A,abi:ab,functionName:'trust'}),pub.readContract({address:A,abi:ab,functionName:'vaultFactory'})]);
     if(c&&c!=='0x'&&getAddress(t)===getAddress(SV.V55.trust)&&getAddress(f)===getAddress(SV.V55.factory)){OBS.log('new_wallet_suite',{suite:'v5.5'});return {name:'v5.5',adapter:A,trust:getAddress(SV.V55.trust)};}}catch{}
     OBS.log('new_wallet_suite_v55',{enabled:false,reason:'v55_not_verified'});return null;})():null;
-  const NEW=createNewWalletOnboarding({appAttest:APP_ATTEST,verified:(o=>checkVerifiedMulti([pub,...String(process.env.KIPURSE_CBV_RPCS??'https://mainnet.base.org,https://base-rpc.publicnode.com').split(',').filter(Boolean).map(u=>createPublicClient({transport:http(u,{timeout:8000})}))],o,{log:x=>console.log(JSON.stringify({t:'cbv',...x}))})),enabled:ONBOARD_ON,keyProof:async(w,{x,y},req)=>{if(!req)return false;try{const t=await getTenant(w);return !!t?.PS?.check(req);}catch{return false;}},sponsor:SPONSOR,executorFor:w=>KR.ensure(w),kv:KV,pub,cfg:{adapter:NS.adapter,trust:NS.trust,token:X.token,manager:X.manager,approverVersion:overrides.approverVersion??process.env.KIPURSE_PHONE_APPROVER,keySeat:KEY_SEAT,...(NS55?{adapter:NS55.adapter,trust:NS55.trust,seatV2:true}:{})},reg:REG,base:()=>PUBLIC0,chainId:8453,
+  /* KIP-49 decision 252: with KIPURSE_V55S=1, NEW wallets open on the Safe-administered suite v5.5s, only when its adapter is on chain and wired
+     (trust + factory pinned, adapter.fees = new FeeController, and that controller's admin = company Safe). Otherwise exactly as before. */
+  const NS55S=V55SON&&KEY_SEAT?await (async()=>{try{const SV=await import(G+'src/v5/suite-v55.mjs');
+    const ab=parseAbi(['function trust() view returns (address)','function vaultFactory() view returns (address)','function fees() view returns (address)']);
+    const A=getAddress(SV.V55S.adapter);const [c,t,f,fee]=await Promise.all([pub.getCode({address:A}),pub.readContract({address:A,abi:ab,functionName:'trust'}),pub.readContract({address:A,abi:ab,functionName:'vaultFactory'}),pub.readContract({address:A,abi:ab,functionName:'fees'})]);
+    const adm=await pub.readContract({address:getAddress(SV.V55S.feeController),abi:parseAbi(['function admin() view returns (address)']),functionName:'admin'});
+    if(c&&c!=='0x'&&getAddress(t)===getAddress(SV.V55S.trust)&&getAddress(f)===getAddress(SV.V55S.factory)&&getAddress(fee)===getAddress(SV.V55S.feeController)&&getAddress(adm)===getAddress(SV.V55S.feeAdmin)){OBS.log('new_wallet_suite',{suite:'v5.5s'});return {name:'v5.5s',adapter:A,trust:getAddress(SV.V55S.trust)};}}catch{}
+    OBS.log('new_wallet_suite_v55s',{enabled:false,reason:'v55s_not_verified'});return null;})():null;
+  const NEW=createNewWalletOnboarding({appAttest:APP_ATTEST,verified:(o=>checkVerifiedMulti([pub,...String(process.env.KIPURSE_CBV_RPCS??'https://mainnet.base.org,https://base-rpc.publicnode.com').split(',').filter(Boolean).map(u=>createPublicClient({transport:http(u,{timeout:8000})}))],o,{log:x=>console.log(JSON.stringify({t:'cbv',...x}))})),enabled:ONBOARD_ON,keyProof:async(w,{x,y},req)=>{if(!req)return false;try{const t=await getTenant(w);return !!t?.PS?.check(req);}catch{return false;}},sponsor:SPONSOR,executorFor:w=>KR.ensure(w),kv:KV,pub,cfg:{adapter:NS.adapter,trust:NS.trust,token:X.token,manager:X.manager,approverVersion:overrides.approverVersion??process.env.KIPURSE_PHONE_APPROVER,keySeat:KEY_SEAT,...(NS55?{adapter:NS55.adapter,trust:NS55.trust,seatV2:true}:{}),...(NS55S?{adapter:NS55S.adapter,trust:NS55S.trust,seatV2:true}:{})},reg:REG,base:()=>PUBLIC0,chainId:8453,
     policy:()=>decodePolicyV5(permissionFromJson(X.currentPermission).extraData),noteFirstKey:({x,y,approver,seat,version})=>{try{if(!seat)PH.addPending({x,y,approver,maxSingle:'1',maxDaily:'1',version:APPROVER_VERSION==='v3'?'v3':'v2'});}catch{}},quote:async(owner0)=>{const {OPENING_WITH_FIRST_KEY_GAS,openingFeeUSDC,fmtOpeningFeeUSDC}=await import(G+'src/v5/usdc-gas.mjs');const {ETH_USD_FEED}=await import(G+'src/v5/phone-signer.mjs');
       const [gp,rd]=await Promise.all([pub.getGasPrice(),pub.readContract({address:ETH_USD_FEED,abi:parseAbi(['function latestRoundData() view returns (uint80,int256,uint256,uint256,uint80)']),functionName:'latestRoundData'})]);
       const of=openingFeeUSDC({gasPriceWei:gp,ethUsd8:rd[1],gas:OPENING_WITH_FIRST_KEY_GAS});const u=of.fee;const f={wei:of.wei,usdc:u};
@@ -538,11 +736,12 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
       return {...base0,payer:o,payerEthWei:eth===null?null:String(eth),payerUSDC:bal===null?null:String(bal),payerCanPayEth:eth!==null&&eth>=f.wei,payerCanPayUSDC:bal===null?null:bal>=u+(u/2n)};},
     script:(()=>{let c;return()=>c??=fs.readFileSync(G+'owner-sign/static/onboard-new.js');})(),
     tenantStart:async(w,b)=>(await getTenant(w)).ONB.start(b),tenantConfirm:async(w,id)=>{const t=await getTenant(w);const r=await t.ONB.confirm(id);t.reindex();return r;},
-    register:async o=>{const rec=REG.add({wallet:o.wallet,owner:o.owner,vault:o.vault,ownerIndex:0,fromBlock:o.fromBlock,publicPath:'/t/'+String(o.wallet).toLowerCase(),permission:o.permission,createdAt:new Date().toISOString(),...(NS.name==='v5.3'?{suite:'v5.3',adapter:NS.adapter,trust:NS.trust}:{}),...(NS55?{suite:'v5.5',adapter:NS55.adapter,trust:NS55.trust,seatVersion:'seat2'}:{})});
+    register:async o=>{const prewarm=async()=>{try{const t=await getTenant(o.wallet);await t.readState();}catch{}};   // decision 268 (owner t1560): build the new tenant and compute its first read-state in the background at registration
+    const rec=REG.add({wallet:o.wallet,owner:o.owner,vault:o.vault,ownerIndex:0,fromBlock:o.fromBlock,publicPath:'/t/'+String(o.wallet).toLowerCase(),permission:o.permission,createdAt:new Date().toISOString(),...(NS.name==='v5.3'?{suite:'v5.3',adapter:NS.adapter,trust:NS.trust}:{}),...(NS55?{suite:'v5.5',adapter:NS55.adapter,trust:NS55.trust,seatVersion:'seat2'}:{}),...(NS55S?{suite:'v5.5s',adapter:NS55S.adapter,trust:NS55S.trust,seatVersion:'seat2'}:{})})
       const F=recFiles(rec);const {fingerprint}=await import(G+'src/v5/phone-signer.mjs');
-      const st={permission:o.permission,phone:o.seat?{seat:o.seat,active:{approver:o.seat,x:o.x,y:o.y,maxSingle:NO_CEILING,maxDaily:NO_CEILING,version:NS55?'seat2':'seat1',fingerprint:fingerprint(o.x,o.y),enrolledAt:new Date().toISOString()}}
+      const st={permission:o.permission,phone:o.seat?{seat:o.seat,active:{approver:o.seat,x:o.x,y:o.y,maxSingle:NO_CEILING,maxDaily:NO_CEILING,version:(NS55||NS55S)?'seat2':'seat1',fingerprint:fingerprint(o.x,o.y),enrolledAt:new Date().toISOString()}}
         :{active:{approver:o.approver,x:o.x,y:o.y,...(V3NEW?{maxSingle:NO_CEILING,maxDaily:NO_CEILING,version:'v3'}:{maxSingle:o.choice.single,maxDaily:o.choice.daily,version:'v2'}),fingerprint:fingerprint(o.x,o.y),enrolledAt:new Date().toISOString()}}};
-      {const ST=storeFor(o.wallet);ST.writeJson(F.state,st);ST.writeJson(F.agents,[]);}IDX.set('phone',o.x,o.wallet);OBS.log('tenant_created',{count:1});}});
+      {const ST=storeFor(o.wallet);ST.writeJson(F.state,st);ST.writeJson(F.agents,[]);}IDX.set('phone',o.x,o.wallet);OBS.log('tenant_created',{count:1});await prewarm();}});   // decision 268 (t1560): confirm returns only after the new wallet's read-state is computed, so the phone's first read is local
   const {createSignin}=await import(G+'src/v5/signin.mjs');
   const SIGNIN=createSignin({kv:KV,pub,reg:REG,obs:OBS,onboard:NEW,base:()=>PUBLIC0,chainId:8453,phoneOf:async w=>(await CACHE.get(w))?.PH?.active()??null,
     script:(()=>{let c;return()=>c??=fs.readFileSync(G+'owner-sign/static/signin.js');})()});
@@ -550,7 +749,7 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
   const RL_T=createRateLimiter(KV,{perKey:Number(ENV.KIPURSE_RL_PER_TENANT??1200),global:GLOBAL_RL});
   const revokeTimer=setInterval(async()=>{for(const t of TEN.values()){try{const n=(await t).revocations();if(n)OBS.log('agent_revocations_reloaded',{count:n});}catch{}}},Number(ENV.KIPURSE_REVOKE_POLL_MS??10000));revokeTimer.unref();
   const {createDeposit}=await import(G+'src/v5/deposit.mjs');
-  const ONRAMP=await (async()=>{if(ENV.KIPURSE_ONRAMP!=='on')return null;const {loadCdpKey,createCoinbaseOnramp}=await import(G+'src/v5/onramp.mjs');const k=loadCdpKey(ENV.KIPURSE_CDP_KEY_FILE);if(!k){OBS.log('onramp_config',{enabled:false,reason:'no_key'});return null;}OBS.log('onramp_config',{enabled:true});return createCoinbaseOnramp({key:k});})();
+  const ONRAMP=(await import(G+'src/v5/onramp.mjs')).skipLegacyOnramp(ENV,(e,d)=>OBS.log(e,d));   // t1476b: legacy KIPURSE_ONRAMP=on never crashes; real path is KIPURSE_ONRAMP_ENABLED + HEADLESS
   const DEPOSIT=createDeposit({purchaseGate:PGATE,reg:REG,token:X.token,chainId:8453,strayOf:async w=>{const {STRAY}=await import(G+'src/v5/deposit.mjs');const B=[{type:'function',name:'balanceOf',stateMutability:'view',inputs:[{type:'address'}],outputs:[{type:'uint256'}]}];const v=await Promise.all(STRAY.map(x=>x.addr?pub.readContract({address:x.addr,abi:B,functionName:'balanceOf',args:[w]}).catch(()=>0n):pub.getBalance({address:w}).catch(()=>0n)));return Object.fromEntries(STRAY.map((x,i)=>[x.sym,v[i]]));},onramp:ONRAMP,base:()=>PUBLIC0,usdcOf:a=>pub.readContract({address:X.token,abi:[{type:'function',name:'balanceOf',stateMutability:'view',inputs:[{type:'address'}],outputs:[{type:'uint256'}]}],functionName:'balanceOf',args:[a]}),script:(()=>{let c;return()=>c??=fs.readFileSync(G+'owner-sign/static/deposit.js');})()});
   // t1187 (decision 87): one-time V5.3 deploy page for the owner's Base Account. Fixed batch only; inert once both contracts have code.
   const DV53=await (async()=>{try{if(!SPONSOR||!X.ownerBaseAccount)return null;const {createDeployV53,loadV53Plan}=await import(G+'src/v5/deploy-v53.mjs');const {readRaw}=await import(G+'src/v5/router.mjs');const {ETH_USD_FEED}=await import(G+'src/v5/phone-signer.mjs');
@@ -585,6 +784,10 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
         const F=recFiles(rec);const ST=storeFor(NW);ST.writeJson(F.state,{permission:m.newPermission,phone:{seat:m.seat,active:{approver:m.seat,x:xh,y:yh,maxSingle:PS.NO_CEILING,maxDaily:PS.NO_CEILING,version:'seat1',fingerprint:PS.fingerprint(xh,yh),enrolledAt:new Date().toISOString()}}});
         ST.writeJson(F.agents,[]);IDX.set('phone',xh,NW);copyPush(W0,NW);REG.update(W0,{retired:true,movedTo:NW});OBS.log('tenant_moved',{count:1});}});
     MG54H.v=m;OBS.log('migrate_v54',{enabled:true});return m;}catch(e){OBS.log('migrate_v54',{enabled:false,reason:scrubUrls(e?.message??e).slice(0,80)});return null;}})();
+  const MC0=await import(G+'src/v5/move-carry.mjs');
+  const chainTrustRecordsForMove=async old=>{const CH=MC0.createChainTrustList({pub,pairs:[{trust:old.trust,account:old.wallet,fromBlock:old.fromBlock??0}].filter(p=>p.trust),file:join(TDIR(old.wallet),'chain-trust-move.json')});
+    await CH.refresh({force:true});const r=CH.records();if(CH.error())throw Object.assign(Error('trust_scan_failed'),{code:'trust_scan_failed'});
+    if(r.incomplete.length)throw Object.assign(Error('trust_record_incomplete'),{code:'trust_record_incomplete'});return r.records;};
   /* t1250 (decision 119): the owner's V5.5 signing pages (deploy batches + V5.4 -> V5.5 move). OFF unless KIPURSE_V55=1 (and the sponsor + owner Base Account
      exist). The move starts from the owner's current V5.4 wallet (registry: suite v5.4, not retired); after the chain shows it, the new wallet is
      registered (suite v5.5, movedFrom = the old one, same phone key in its seat V2) and the old one is retired (kept, never deleted). */
@@ -595,14 +798,63 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
       script:(()=>{let c;return()=>c??=fs.readFileSync(G+'owner-sign/static/v55.js');})(),gasPrice:fork&&overrides.migrateGasPrice?async()=>BigInt(overrides.migrateGasPrice):null,
       ethUsd8:async()=>(await pub.readContract({address:ETH_USD_FEED,abi:parseAbi(['function latestRoundData() view returns (uint80,int256,uint256,uint256,uint80)']),functionName:'latestRoundData'}))[1],
       move:old?{oldWallet:getAddress(old.wallet),executorFor:w=>KR.ensure(w),
-        known:async()=>{let t=null;try{t=await getTenant(old.wallet);}catch{}return {oldPermission:t?.S?.permission??old.permission,trusts:[],deniedPayees:[],deniedSigners:[],openReservations:[],serverInFlight:!!t?.engine?.()?.inFlight?.()};},
+        known:async()=>{let t=null;try{t=await getTenant(old.wallet);}catch{}
+          // decision 268 (owner t1562): carry EVERY trusted merchant of the old wallet, read from the OLD wallet's own trust contract events on chain
+          // (confirmed with trustOf), not a fixed list. If a trust record cannot be read completely, refuse the move instead of dropping it.
+          const trusts=await chainTrustRecordsForMove(old);
+          return {oldPermission:t?.S?.permission??old.permission,trusts,deniedPayees:[],deniedSigners:[],openReservations:[],serverInFlight:!!t?.engine?.()?.inFlight?.()};},
         onMoved:async m=>{const NW=getAddress(m.newWallet);if(REG.get(NW))return;const PS=await import(G+'src/v5/phone-signer.mjs');const h=v=>'0x'+BigInt(v).toString(16).padStart(64,'0');
           const rec=REG.add(WV.newWalletRecordV55({move:{newWallet:NW,newPermission:m.newPermission,seat:m.seat},owner:X.ownerBaseAccount,oldWallet:old.wallet,vault:m.vault,fromBlock:Math.max(0,Number(await pub.getBlockNumber())-5000)}));
           const F=recFiles(rec);const ST=storeFor(NW);const ph=m.x?{seat:m.seat,active:{approver:m.seat,x:h(m.x),y:h(m.y),maxSingle:PS.NO_CEILING,maxDaily:PS.NO_CEILING,version:'seat2',fingerprint:PS.fingerprint(h(m.x),h(m.y)),enrolledAt:new Date().toISOString()}}:{seat:m.seat,active:null};
           ST.writeJson(F.state,{permission:m.newPermission,phone:ph});ST.writeJson(F.agents,[]);if(m.x)IDX.set('phone',h(m.x),NW);copyPush(old.wallet,NW);REG.update(old.wallet,{retired:true,movedTo:NW});OBS.log('tenant_moved_v55',{count:1});}}:null});
     SG55H.v=s;OBS.log('v55_pages',{enabled:true,move:!!old});return s;}catch(e){OBS.log('v55_pages',{enabled:false,reason:scrubUrls(e?.message??e).slice(0,80)});return null;}})();
-  const {withLang}=await import(G+'src/v5/i18n.mjs');const {withSignCors}=await import(G+'src/v5/cors.mjs');const agentSrv=httpMod.createServer(withSignCors(withLang(OBS.wrap(createAgentRouter({reg:REG,index:IDX,kv:KV,obs:OBS,tenants:CACHE,legacy:legacyRoute,env:ENV,verifyP256:pv,onboardNew:NEW,signin:SIGNIN,deposit:DEPOSIT,deployV53:DV53,deployV54:DV54,migrateV54:MG54,...(SG55?{signV55:SG55}:{}),rl:{ip:RL_IP,tenant:RL_T},onWrite:(w,m,p,st,ch)=>{if(isStateWrite(m,p,st,ch))SYNC?.changed(w);}})))));
+  const {withLang}=await import(G+'src/v5/i18n.mjs');const {withSignCors}=await import(G+'src/v5/cors.mjs');const agentSrv=httpMod.createServer(withSignCors(withLang(OBS.wrap(createAgentRouter({reg:REG,index:IDX,kv:KV,obs:OBS,tenants:CACHE,legacy:LOCK?()=>null:legacyRoute,env:ENV,verifyP256:pv,onboardNew:LOCK?null:NEW,signin:SIGNIN,deposit:LOCK?null:DEPOSIT,deployV53:LOCK?null:DV53,deployV54:LOCK?null:DV54,migrateV54:LOCK?null:MG54,...((!LOCK&&SG55)?{signV55:SG55}:{}),rl:{ip:RL_IP,tenant:RL_T},onWrite:(w,m,p,st,ch)=>{if(isStateWrite(m,p,st,ch))SYNC?.changed(w);},moveExecPub:()=>MOVE_EXEC.v})))));
+  // decision 272 (Claude #147 (1)): listen as soon as the agent server exists, BEFORE the startup move check / executor prep / tombstone checks /
+  // lineage warm-up, so the health check never sees the port closed during startup. decision 269: reject on listen error (EADDRINUSE etc.) instead of hanging forever.
+  await new Promise((res,rej)=>{const onErr=e=>{agentSrv.off('error',onErr);rej(e);};agentSrv.once('error',onErr);
+    agentSrv.listen(agentPort,'127.0.0.1',()=>{agentSrv.off('error',onErr);res();});});
   // t1238: a wallet that moved away (retired; its permission was revoked on chain) must not stop the server from starting
+  /* KIP-49 decision 258 (Claude #136 (2)): register the owner's V5.5 -> v5.5s move from CHAIN EVIDENCE ONLY (src/v5/move-register-v55s.mjs).
+     No route, no client input. Runs once at startup and then every KIPURSE_MOVE_V55S_CHECK_MS (default 60 s) inside this process, only when
+     KIPURSE_V55S=1, and only while the owner still has a live (not retired) suite v5.5 record. */
+  const MOVE55S={last:null,timer:null,running:false};
+  const checkMoveV55S=async()=>{if(MOVE55S.running)return MOVE55S.last;MOVE55S.running=true;try{
+      if(!V55SON||!X.ownerBaseAccount){MOVE55S.last={status:'off'};return MOVE55S.last;}
+      const MR=await import(G+'src/v5/move-register-v55s.mjs');const PS=await import(G+'src/v5/phone-signer.mjs');const h=v=>'0x'+BigInt(v).toString(16).padStart(64,'0');
+      const r=await MR.registerMoveV55S({pub,reg:REG,owner:X.ownerBaseAccount,log:(e,d)=>OBS.log(e,d),
+        permissionOf:r=>r.permission??(storeFor(r.wallet).readJson(recFiles(r).state,{})?.permission)??(r.publicPath===''?X.currentPermission:null),
+        serverExecutorOf:w=>KR.address(w),
+        registerNew:async(v,old)=>{const NW=getAddress(v.newWallet);
+          const rec=REG.add({wallet:NW,owner:getAddress(X.ownerBaseAccount),vault:getAddress(v.vault),ownerIndex:0,fromBlock:Math.max(0,Number(await pub.getBlockNumber())-5000),publicPath:'/t/'+NW.toLowerCase(),
+            permission:v.newPermission,createdAt:new Date().toISOString(),suite:'v5.5s',adapter:getAddress(SV55S.adapter),trust:getAddress(SV55S.trust),seat:getAddress(v.seat),seatVersion:'seat2',movedFrom:getAddress(old.wallet),
+            executorKeyKnown:KR.address(NW)?getAddress(KR.address(NW))===getAddress(v.evidence.vaultSession):false});
+          const F=recFiles(rec);const ST=storeFor(NW);
+          const ph=v.phone?{seat:getAddress(v.seat),active:{approver:getAddress(v.seat),x:h(v.phone.x),y:h(v.phone.y),maxSingle:PS.NO_CEILING,maxDaily:PS.NO_CEILING,version:'seat2',fingerprint:PS.fingerprint(h(v.phone.x),h(v.phone.y)),enrolledAt:new Date().toISOString()}}:{seat:getAddress(v.seat),active:null};
+          ST.writeJson(F.state,{permission:v.newPermission,phone:ph});ST.writeJson(F.agents,[]);if(v.phone)IDX.set('phone',h(v.phone.x),NW);
+          if(!rec.executorKeyKnown)OBS.log('move_v55s_executor_key_missing',{});
+          // decision 269: at move-registration time, build the new tenant, finish its lineage scan (persisted to lineage-transfers.json) and persist its
+          // first read-state snapshot, so the moved user's very first read already has the move row + old history (milliseconds, no background scan).
+          try{const t=await getTenant(NW);if(t?.lineage){await t.lineage.refresh({force:true});await t.readState();OBS.log('lineage_prepared_on_move',{complete:await t.lineage.caughtUp()});}}
+          catch(e){OBS.log('lineage_prepared_on_move',{error:scrubUrls(e?.message??e).slice(0,80)});}},
+        retireOld:(old,NW)=>{copyPush(old.wallet,NW);REG.update(old.wallet,{retired:true,movedTo:NW});}});
+      if(r.status!==MOVE55S.last?.status)OBS.log('move_v55s_check',{status:r.status,reasons:r.reasons??[]});
+      MOVE55S.last=r;if(r.status==='registered'||r.status==='already_registered'){clearInterval(MOVE55S.timer);MOVE55S.timer=null;}
+      return r;}catch(e){OBS.log('move_v55s_check',{status:'error',reason:scrubUrls(e?.message??e).slice(0,80)});return {status:'error'};}finally{MOVE55S.running=false;}};
+  /* decision 261 (superior decision, 12-04): prepare the execution key of the PREDICTED new v5.5s wallet (0xC34a…7539) at startup, exactly as
+     new wallets get theirs (KR.ensure: creates the per-wallet key once, in the same encrypted keyring). Idempotent: an existing key file is
+     only read, never overwritten. Only the PUBLIC address leaves this block (one log line + a local-only read path); no private key material
+     is printed, logged or moved. Only while the owner still has a live (not retired) suite v5.5 record and KIPURSE_V55S=1. */
+  const MOVE_EXEC={v:null};
+  if(V55SON&&X.ownerBaseAccount&&REG.byOwner(X.ownerBaseAccount).some(r=>r.suite==='v5.5'&&!r.retired)){try{
+      const MR=await import(G+'src/v5/move-register-v55s.mjs');const {V55:V55C}=await import(G+'src/v5/suite-v55.mjs');
+      const ich=await pub.readContract({address:V55C.cbswFactory,abi:parseAbi(['function initCodeHash() view returns (bytes32)']),functionName:'initCodeHash'});
+      const pred=MR.predictedNewWallet({owner:getAddress(X.ownerBaseAccount),initCodeHash:ich});const NW=getAddress(pred.wallet);
+      const existed=!!KR.address(NW);const ex=KR.ensure(NW);
+      MOVE_EXEC.v={newWallet:NW,executor:getAddress(ex),created:!existed};
+      OBS.log('move_v55s_executor_prepared',{status:existed?'existing':'created'});   // public address only via the local-only read path (logs scrub addresses)
+    }catch(e){OBS.log('move_v55s_executor_prepared',{error:scrubUrls(e?.message??e).slice(0,80)});}}
+  if(V55SON&&X.ownerBaseAccount){await checkMoveV55S();const every=Number(ENV.KIPURSE_MOVE_V55S_CHECK_MS??60000);
+    if(MOVE55S.last?.status==='not_moved'&&every>0){MOVE55S.timer=setInterval(()=>{checkMoveV55S().catch(()=>{});},every);MOVE55S.timer.unref?.();}}
   if(legacy()){if(REG.get(legacy())?.retired)OBS.log('legacy_retired_not_loaded',{});else await getTenant(legacy());}   // t1265: a retired wallet is never built (no runtime, no index entries)
   {const r0=legacy()&&REG.get(legacy());if(r0?.retired&&r0.movedTo)copyPush(legacy(),r0.movedTo);}   // t1239: a move done before this release
   // t1265: restored-from-backup data must not bring an erased RETIRED wallet back either (live wallets do this in buildTenant)
@@ -610,12 +862,34 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
   // one-shot at startup (no cron): load every tenant so pending 10-minute holds are re-armed and due ones run without waiting for a request
   setTimeout(async()=>{let n=0;for(const rec of (REG.all?.()??[])){if(rec.retired)continue;try{const t=await getTenant(rec.wallet);const due=t?.engine?.()?.pendingHoldsDue?.()??0;n+=due;}catch{}}OBS.log('holds_rearmed',{pending:n});},3000).unref?.();
   {const {applyServerTimeouts}=await import(G+'src/v5/obs.mjs');applyServerTimeouts(agentSrv);}   /* t1278 S1: requestTimeout / headersTimeout (were Node defaults 300 s / 60 s) */
-  await new Promise(r=>agentSrv.listen(agentPort,'127.0.0.1',r));
+  /* decision 272 (Claude #147 (1)): the port is ALREADY listening here. The lineage warm-up of moved tenants runs in the BACKGROUND and never
+     delays listen (live 13:18 CT: warm-up before listen -> the 5-minute health timer saw 8651 not listening -> restart -> rollback).
+     Hard cap KIPURSE_LINEAGE_STARTUP_MS (default 20 s) on the whole warm-up; a scan still running continues in the background and the
+     change mark recomputes the cached read when it lands. Reads before the warm-up finishes are answered from the disk snapshot (readState). */
+  const lineageStartup=(async()=>{const budget=Number(ENV.KIPURSE_LINEAGE_STARTUP_MS??20000);const t0s=Date.now();let warmed=0,complete=0,capped=false;
+    const stall=Number(overrides.lineageStartupStallMs??ENV.KIPURSE_LINEAGE_STARTUP_STALL_MS??0);   // test only: simulate a stuck warm-up
+    const capP=new Promise(r=>setTimeout(()=>{capped=true;r('cap');},budget).unref?.());
+    const work=(async()=>{
+      if(stall>0)await new Promise(r=>setTimeout(r,stall).unref?.());
+      for(const rec of (REG.all?.()??[])){if(rec.retired)continue;
+        if(capped)break;
+        try{const t=await getTenant(rec.wallet);if(!t?.lineage)continue;
+          const left=Math.max(0,budget-(Date.now()-t0s));
+          await Promise.race([t.lineage.refresh({force:true}),new Promise(r=>setTimeout(r,left).unref?.())]);
+          const ok=await t.lineage.caughtUp();if(ok)complete++;
+          await (t.readStatePersist??t.readStateFresh)?.();warmed++;   // decision 272b: through the cache so the disk snapshot is persisted (readStateFresh does not persist); listen already done
+        }catch(e){OBS.log('lineage_startup',{errCode:rpcErrCode(e)});}}
+      return 'done';})();
+    await Promise.race([work,capP]);
+    OBS.log('lineage_startup',{ms:Date.now()-t0s,count:warmed});
+    LINEAGE_STARTUP.done=true;LINEAGE_STARTUP.capped=capped;LINEAGE_STARTUP.warmed=warmed;LINEAGE_STARTUP.complete=complete;LINEAGE_STARTUP.ms=Date.now()-t0s;})();
+  lineageStartup.catch(()=>{});
   const T0=async()=>{if(!legacy()||REG.get(legacy())?.retired)return null;try{return await getTenant(legacy());}catch(e){if(REG.get(legacy())?.retired)return null;throw e;}};const t0=await T0();   // t1238: retired (moved-away) legacy wallet must not stop startup
-  return {signin:SIGNIN,registry:REG,index:IDX,tenant:getTenant,newOnboard:NEW,phone:t0?.PH,phoneSession:t0?.PS,ownerPay:t0?.OPAY,limits:t0?.LIM,readState:t0?.readState,oauth:t0?.OA,state:t0?.S,engine:()=>t0?.engine(),cfg:t0?.cfg,
+  return {lineageStartup:LINEAGE_STARTUP,moveV55S:checkMoveV55S,signin:SIGNIN,registry:REG,index:IDX,tenant:getTenant,newOnboard:NEW,phone:t0?.PH,phoneSession:t0?.PS,ownerPay:t0?.OPAY,limits:t0?.LIM,readState:t0?.readState,oauth:t0?.OA,state:t0?.S,engine:()=>t0?.engine(),cfg:t0?.cfg,
     ownerSurface:t0?.ownerSurface,agentSrv,ownerUrl:`http://localhost:${ownerPort}`,agentUrl:`http://127.0.0.1:${agentPort}`,kv:KV,obs:OBS,
-    close:async()=>{clearInterval(revokeTimer);try{SYNC?.forget();}catch{}try{TIDX?.close();}catch{}/* t1408c */for(const t of TEN.values())try{(await t).close();}catch{}agentSrv.close();try{KV.close();}catch{}}};}
+    close:async()=>{clearInterval(MOVE55S.timer);clearInterval(revokeTimer);try{SYNC?.forget();}catch{}try{TIDX?.close();}catch{}/* t1408c */for(const t of TEN.values())try{(await t).close();}catch{}agentSrv.close();try{KV.close();}catch{}}};}
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fs.realpathSync(new URL(import.meta.url).pathname)){
   const GO=process.env.KIPURSE_MAINNET_GO??(()=>{try{return JSON.parse(fs.readFileSync(join(CONF,'mainnet-trustflow.config.json'))).ownerDecision?.go}catch{return null}})();
   if(GO!=='owner-confirmed')throw Error('Owner has not said go. Refusing to start on Base mainnet.');
-  const r=await startMainnet();console.log(JSON.stringify({mainnet:true,ownerPage:r.ownerUrl,loginLinkFile:join(DATA,'owner-login-url.txt'),agentApi:r.agentUrl}));}
+  const r=await startMainnet({agentPort:Number(process.env.KIPURSE_AGENT_PORT||8651),ownerPort:Number(process.env.KIPURSE_OWNER_PORT||8671),overrides:{...(process.env.KIPURSE_PUBLIC_BASE?{publicBase:String(process.env.KIPURSE_PUBLIC_BASE)}:{})}});console.log(JSON.stringify({mainnet:true,ownerPage:r.ownerUrl,loginLinkFile:join(DATA,'owner-login-url.txt'),agentApi:r.agentUrl}));}
+

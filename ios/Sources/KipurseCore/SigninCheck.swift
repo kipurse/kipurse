@@ -27,19 +27,29 @@ public enum SigninCheck {
   }
   public static func scriptProblem(_ js: Data) -> String? { sri(js) == scriptSRI ? nil : "bundle_hash" }
   public enum Failure: Error { case unreachable, mismatch(String) }
+  /// The fixed bundle address (never taken from the page).
+  static var scriptURL: URL { var c = URLComponents(); c.scheme = "https"; c.host = SignHost.apiHost; c.path = "/signin.js"; return c.url! }
+  static func get(_ u: URL, session: URLSession) async throws -> Data {
+    var r = URLRequest(url: u); r.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData; r.timeoutInterval = 15; SignHost.likeSafari(&r)
+    guard let (d, resp) = try? await session.data(for: r), (resp as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.unreachable }
+    return d
+  }
+  /// t1530: the bundle (687 KB) can be downloaded while the app is still asking the server to start the sign-in; `verify` still hashes it.
+  public static func fetchScript(session: URLSession = .shared) async throws -> Data { try await get(scriptURL, session: session) }
   /// Fetch the page + its bundle fresh and check both. Throws -> do not open the page.
-  public static func verify(page: URL, session: URLSession = .shared) async throws {
+  /// t1530: the page and the bundle are downloaded at the same time (they used to be one after the other); both checks are unchanged
+  /// and both still have to pass before the page opens (the page rules first, then the bundle hash).
+  public static func verify(page: URL, session: URLSession = .shared, script prefetched: Task<Data, Error>? = nil) async throws {
     guard page.scheme == "https", page.host?.lowercased() == SignHost.apiHost, page.path == "/signin" else { throw Failure.mismatch("url") }
-    func get(_ u: URL) async throws -> Data {
-      var r = URLRequest(url: u); r.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData; r.timeoutInterval = 15; SignHost.likeSafari(&r)
-      guard let (d, resp) = try? await session.data(for: r), (resp as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.unreachable }
-      return d
-    }
-    let html = try await get(page)
+    async let htmlData = get(page, session: session)
+    let jsResult: Result<Data, Error>
+    do {
+      if let prefetched { jsResult = .success(try await prefetched.value) } else { jsResult = .success(try await get(scriptURL, session: session)) }
+    } catch { jsResult = .failure(error) }
+    let html = try await htmlData
+    let js = try jsResult.get()
     guard let s = String(data: html, encoding: .utf8) else { throw Failure.mismatch("encoding") }
     if let p = htmlProblem(s) { throw Failure.mismatch(p) }
-    var c = URLComponents(); c.scheme = "https"; c.host = SignHost.apiHost; c.path = "/signin.js"
-    let js = try await get(c.url!)
     if let p = scriptProblem(js) { throw Failure.mismatch(p) }
   }
   public static var stopText: String { T("登录页正在更新，请稍后再试。没有签任何东西，也没有扣费。",

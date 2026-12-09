@@ -61,7 +61,7 @@ final class Batch2UITests: XCTestCase {
       let go = app.buttons["applepay.continue"].firstMatch; XCTAssertTrue(go.waitForExistence(timeout: 8), lang)
       XCTAssertTrue(app.staticTexts["applepay.intro"].exists, "explains the next step before leaving (0A#10.6)")
       for id in ["applepay.phone", "applepay.email", "applepay.phone.code", "applepay.email.code", "applepay.agree", "applepay.order"] { XCTAssertFalse(app.descendants(matching: .any)[id].exists, "no \(id) control") }
-      XCTAssertEqual(app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH 'applepay'")).count, 0, "no email / phone / code fields in the Apple Pay path")
+      XCTAssertEqual(app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH 'applepay' AND identifier != 'applepay.custom'")).count, 0, "no email / phone / code fields in the Apple Pay path (t1485: the only field is the whole-dollar amount, applepay.custom)")
       XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] 'may stay' OR label CONTAINS '可能先留在'")).firstMatch.exists, "nothing promises or allows a hold in Coinbase")
       XCTAssertFalse(app.descendants(matching: .any)["debug.launch"].exists, "nothing loads until Continue")
       if !go.isHittable { app.swipeUp() }
@@ -257,8 +257,14 @@ final class Batch2UITests: XCTestCase {
     let c = app.buttons["home.deposit"].firstMatch; XCTAssertTrue(c.waitForExistence(timeout: 10)); c.tap()
     let f = app.textFields["cbdep.amount"].firstMatch; XCTAssertTrue(f.waitForExistence(timeout: 8)); XCTAssertEqual(f.value as? String, "14.304957")
     let a0 = XCTAttachment(screenshot: app.screenshot()); a0.lifetime = .keepAlways; a0.name = "t886-amount-zh"; add(a0)
-    f.tap(); f.press(forDuration: 1.0); if app.menuItems["全选"].waitForExistence(timeout: 2) { app.menuItems["全选"].tap() } else if app.menuItems["Select All"].exists { app.menuItems["Select All"].tap() }
-    f.typeText(XCUIKeyboardKey.delete.rawValue); f.typeText("20")
+    // t1577d (Claude #171): under the long run the edit menu ([zh]) did not show within 2 s, so "20" was appended to the full balance and never went over.
+    // Clear the field the way a person would (delete every character), then check it is empty before typing.
+    f.tap(); let cur = (f.value as? String) ?? ""; f.press(forDuration: 1.0)
+    if app.menuItems["全选"].waitForExistence(timeout: 4) { app.menuItems["全选"].tap(); f.typeText(XCUIKeyboardKey.delete.rawValue) }
+    else if app.menuItems["Select All"].exists { app.menuItems["Select All"].tap(); f.typeText(XCUIKeyboardKey.delete.rawValue) }
+    else { print("t1577d edit menu did not show; clearing with deletes"); f.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap(); f.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: cur.count + 2)) }
+    XCTAssertTrue(((f.value as? String) ?? "").isEmpty || (f.value as? String) == f.placeholderValue, "amount field not cleared: \(f.value ?? "")")
+    f.typeText("20")
     XCTAssertTrue(app.staticTexts["cbdep.over"].firstMatch.waitForExistence(timeout: 3)); XCTAssertFalse(app.buttons["cbdep.go"].firstMatch.isEnabled)
     for _ in 0..<3 { f.typeText(XCUIKeyboardKey.delete.rawValue) }; f.typeText("5")
     XCTAssertFalse(app.staticTexts["cbdep.over"].exists)

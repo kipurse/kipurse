@@ -142,7 +142,9 @@ struct ApproveConnectSheet: View {
               let single = Int64(j["single"] as? String ?? ""), let daily = Int64(j["daily"] as? String ?? ""), let total = Int64(j["total"] as? String ?? "") else {
           phase = .failed(T("这台服务器不能同时确认额度和连接，没有批准。", "This server cannot confirm the limit and the connection together. Nothing was approved.")); return }
         // t1266 (fix 6): the amounts must be EXACTLY the ones typed on this phone, and within the wallet safety limit
-        if let why = ConnectApproval.firstConnectProblem(server: AISpendLimits.Saved(single: single, daily: daily, term: total), pending: AIConnect.pendingAmounts, caps: (m.state ?? WalletState(.object([:]))).capRead) {
+        // t1530: the wallet safety limit is read from the chain again right here (never the number the page showed, which may be the saved copy)
+        let freshCaps = await m.confirmedCaps()
+        if let why = ConnectApproval.firstConnectProblem(server: AISpendLimits.Saved(single: single, daily: daily, term: total), pending: AIConnect.pendingAmounts, caps: freshCaps) {
           AuthLog.note("connect", "first amounts refused: \(why)")
           phase = .failed(T("服务器给的额度和你填的不一致，没有批准。", "The server's amounts don't match what you entered. Nothing was approved.")); return }
         let d = ConnectApproval.firstDigest(clientId: cid, agent: name, request: req.id, redirect: ru, single: single, daily: daily, total: total, nonce: nonce, exp: exp, approve: true)

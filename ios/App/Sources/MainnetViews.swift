@@ -114,7 +114,10 @@ enum MainnetSession {
       let (d, resp) = try await URLSession.shared.data(for: r)
       let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
       if code == 401 { clear(); guard interactive, attempt == 0 else { throw Failure.needsSignIn }; tok = try await signIn(context: context); continue }
-      guard code == 200 else { throw Failure.server(L("暂时连不上，请稍后再试（\(code)）")) }
+      guard code == 200 else {
+        if let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let msg = ServerText.message(from: j) { throw Failure.server(msg) }   // t1436 / decision 209
+        throw Failure.server(L("暂时连不上，请稍后再试（\(code)）"))
+      }
       let ws = WalletState(try JSONDecoder().decode(JSONValue.self, from: d)); Unbound.saveSessionMark(bound: ws.raw["bound"]?.bool != false); return ws
     }
     throw Failure.needsSignIn
@@ -184,6 +187,81 @@ struct BindPhoneFlow: View {
   }
 }
 
+/// t1528s7575 (owner-approved, strict improvement): ONE opening / upgrade row. Same wording and look as the earlier "[zh]" row, now shown wherever a user would look for it
+/// (wallet tab, the add-money screen, the Apple Pay status), whatever way the money arrived: a new wallet that holds money opens with `.funded`; an existing V5.5 wallet this
+/// Coinbase account owns gets "[zh]". Routing is `OpeningV56.entry` -> `openingBatch` (wallet state only). Nothing is shown and nothing is read from the chain while
+/// `OpeningV56.enabled` is false; every path needs the Coinbase identity check first (shown only when it passed here, and the server refuses it on its own).
+@MainActor final class OpeningEntryModel: ObservableObject {
+  @Published var batch: OpeningV56.Batch?
+  @Published var err: String?
+  @Published var busy = false
+  /// t1526-r12 (Claude B1): ONE shared model, loaded by `.openingEntryLoader()` on a container that is always on screen. (A `.task` on the row itself never ran: while `batch`
+  /// is nil the row has no children, and a modifier on an empty Group does not fire.) Nothing extra is drawn, so no spacing changes anywhere.
+  static let shared = OpeningEntryModel()
+  let cbv = CBVerifyModel()
+  private var loading = false, last = Date.distantPast
+  /// `force: false` = the refresh that follows `AppModel.refresh()` (throttled, see `OpeningV56.shouldReload`).
+  func load(force: Bool = true) async {
+    guard OpeningV56.enabled else { batch = nil; return }   // off: no identity lookup, no chain read, nothing drawn
+    guard OpeningV56.shouldReload(enabled: true, loading: loading, busy: busy, force: force, secondsSinceLast: Date().timeIntervalSince(last)) else { return }
+    loading = true; defer { loading = false; last = Date() }
+    await cbv.check()
+    await refresh(verified: cbv.status == .verified)
+  }
+  func refresh(verified: Bool) async {
+    guard OpeningV56.enabled, let base = Operator.ownerAccount, !Operator.wallet.isEmpty else { batch = nil; return }
+    batch = await OpeningV56.entryOnChain(verified: verified, base: base, wallet: Operator.wallet)
+  }
+  /// The phone asks the server for the batch, decodes and checks every byte itself (OpeningV56.prepare), commits to it (#vh) and only then opens the Kipurse signing page;
+  /// the page refuses any other batch. Afterwards the server confirms from the chain.
+  func confirm(_ m: AppModel, onNeedsVerify: (() -> Void)?) async {
+    guard !busy, let b = batch, let base = Operator.ownerAccount else { return }
+    busy = true; defer { busy = false }; err = nil
+    let p = await OpeningV56.prepare(batch: b, base: base, wallet: Operator.wallet, serverHost: Mainnet.base.host,
+      post: { try? await MainnetSession.authedPost("owner/open/start", $0) },
+      read: { to, data in await ChainRPC.agreed("eth_call", [["to": to, "data": data], "latest"]) })
+    switch p {
+    case .needsVerify: batch = nil; onNeedsVerify?()
+    case .failed(let t): err = t
+    case .ready(let r):
+      m.openOwnerPage(r.url) { [weak self] mm in
+        guard let (c, j) = try? await MainnetSession.authedPost("owner/open/confirm", ["id": r.id]), c == 200, j["ok"] as? Bool == true else { return false }
+        self?.batch = nil; mm.webSheet = nil; Haptics.success(); await mm.refresh(); return true
+      }
+    }
+  }
+}
+struct OpeningEntryRow: View {
+  @EnvironmentObject var m: AppModel
+  @ObservedObject private var model = OpeningEntryModel.shared
+  var boxed = true
+  var onNeedsVerify: (() -> Void)? = nil
+  var body: some View {
+    Group {
+      if let b = model.batch {
+        let inner = VStack(alignment: .leading, spacing: 10) {
+          Button { Task { await model.confirm(m, onNeedsVerify: onNeedsVerify) } } label: {
+            VStack(alignment: .leading, spacing: 10) {
+              if b == .migrate {
+                Label(OpeningV56.Text.migrateLine, systemImage: "arrow.up.circle.fill").font(.headline).accessibilityIdentifier("opening.migrate")
+              } else {
+                Label(OpeningV56.Text.pendingTitle, systemImage: "hourglass").font(.headline).accessibilityIdentifier("opening.pending")
+                Text(OpeningV56.Text.line(for: b) ?? "").font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+              }
+            }
+          }.buttonStyle(.plain).disabled(model.busy).accessibilityIdentifier("opening.confirm")
+          if let e = model.err { Text(e).font(.footnote).foregroundStyle(Brand.negative).fixedSize(horizontal: false, vertical: true) }
+        }
+        if boxed { KPNotice { inner } } else { inner }
+      }
+    }
+  }
+}
+extension View {
+  /// t1526-r12 (Claude B1): load the opening entry from a container that is always present (never from the row, which is empty until there is something to show).
+  func openingEntryLoader() -> some View { task { await OpeningEntryModel.shared.load() } }
+}
+
 /// [zh]: address + QR + copy (Coinbase app). While open (and on return to the foreground) the balance is re-read every 5s
 /// for up to 10 min; an increase shows [zh] with the amount and the new balance. Read-only refresh, no Face ID.
 struct DepositView: View {
@@ -193,7 +271,7 @@ struct DepositView: View {
   let s: WalletState
   @State private var baseline: Int64?
   @State private var watchUntil = Date().addingTimeInterval(600)
-  @State private var waiting = false; @State private var showOther = false; @State private var applePay = false
+  @State private var waiting = false; @State private var showOther = false; @State private var applePay = false; @State private var hosted = false
   @State private var arrived: (Int64, Int64)?
   @State private var demoTicks = 0
   var body: some View {
@@ -212,7 +290,20 @@ struct DepositView: View {
         WarnBox(text: T("充值地址和这台手机登记的钱包不一致，为了安全已停止显示。请联系 Kipurse。", "The deposit address doesn't match the wallet registered on this phone, so it's hidden for safety. Please contact Kipurse."), tone: Brand.negative, icon: "exclamationmark.octagon.fill").accessibilityIdentifier("deposit.mismatch")
       } else if let w = s.wallet {
         StrayNotice(wallet: w)
-        // t932: two ways in ONE place: Apple Pay [zh]. t1368 (decision 172): Apple Pay [zh] opens Coinbase's hosted buy page in the in-app browser (no email / phone collected here).
+        OpeningEntryRow()   // t1528s7575: shown only when there is something to open / upgrade (never while OpeningV56.enabled is false)
+        // t1475 / decision 217 + t1476b: Apple Pay [zh] opens Coinbase Headless embedded checkout in the in-app browser (USDC to this wallet on Base; no email / phone collected here). The sandbox Hosted button was removed in 119.
+        // decision 273 (owner t1567 "[zh]"): MAIN entry = Coinbase-hosted purchase page in the in-app browser (sign in to own Coinbase account; USDC on Base to this wallet). Apple Pay below stays secondary, copy unchanged.
+        VStack(alignment: .leading, spacing: 8) {
+          Button { Haptics.tap(); hosted = true } label: {
+            HStack { Label(HostedTopUpCopy.title, systemImage: "c.circle.fill").font(.headline); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.white.opacity(0.8)) }
+              .foregroundStyle(.white).padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 54).background(Brand.accent, in: RoundedRectangle(cornerRadius: KP.Radius.control))
+          }.buttonStyle(.plain).accessibilityIdentifier("deposit.hosted")
+          VStack(alignment: .leading, spacing: 4) {
+            Text(HostedTopUpCopy.subtitle)
+            Text(HostedTopUpCopy.methods)
+          }.font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("hosted.entry.copy")
+        }
+        .sheet(isPresented: $hosted) { HostedTopUpSheet().environmentObject(m) }
         Button { Haptics.tap(); applePay = true } label: {
           HStack { Label(T("Apple Pay 充值", "Add money with Apple Pay"), systemImage: "applelogo").font(.headline); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary) }
             .frame(maxWidth: .infinity, minHeight: 50)
@@ -248,6 +339,7 @@ struct DepositView: View {
     .onAppear { if baseline == nil { baseline = m.agreedBalanceNow } }   // t1279 (R15): two-node agreed balance only, never the server's
     .task { if m.demo == nil, let w = s.wallet, let b = await VaultCheck.usdcBalanceAgreed(w), !waiting, arrived == nil { baseline = b } }   // t1279 (R15)
     .task { while !Task.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000_000); if Task.isCancelled { break }; await check() } }
+    .openingEntryLoader()   // t1526-r12 (B1)
     .onChange(of: phase) { p in if p == .active { Task { await check() } } }
   }
   private func check() async {
@@ -376,13 +468,25 @@ struct MainLimitsView: View {
   /// First connect only remembers the three amounts and returns to the same connection. It does not save and does not authorize.
   func continueFirst() {
     guard let a = AnswerRules.parseUSDC(evSingle), let b = AnswerRules.parseUSDC(evDaily), let t = AnswerRules.parseUSDC(evTerm), AILimitGate.allowsContinue(single: evSingle, daily: evDaily, term: evTerm, caps: live.capRead) else { return }
-    AIConnect.pendingAmounts = AISpendLimits.Saved(single: a, daily: b, term: t)
-    onAuthorized?()
+    // t1530: the limit shown may be the saved copy; before continuing, read it from the chain again (a lower or unreadable value stops here).
+    Task { @MainActor in
+      let caps = await m.confirmedCaps()
+      guard AILimitGate.allowsContinue(single: evSingle, daily: evDaily, term: evTerm, caps: caps) else {
+        if case .unreadable = caps { evMsg = T("连不上网络，请稍后再试。", "Can't connect. Please try again.") }
+        return }
+      AIConnect.pendingAmounts = AISpendLimits.Saved(single: a, daily: b, term: t)
+      onAuthorized?()
+    }
   }
   func saveEveryday() async {
     guard !firstConnect else { return }
     guard let a = AnswerRules.parseUSDC(evSingle), let b = AnswerRules.parseUSDC(evDaily), let t = AnswerRules.parseUSDC(evTerm), AILimitGate.allowsContinue(single: evSingle, daily: evDaily, term: evTerm, caps: live.capRead) else { return }
     evSaving = true; defer { evSaving = false }
+    // t1530: read the wallet safety limit from the chain again before anything is signed or sent (the page may show the saved copy).
+    let freshCaps = await m.confirmedCaps()
+    guard AILimitGate.allowsContinue(single: evSingle, daily: evDaily, term: evTerm, caps: freshCaps) else {
+      if case .unreadable = freshCaps { evMsg = T("连不上网络，请稍后再试。", "Can't connect. Please try again.") }
+      return }
     #if DEBUG
     if CommandLine.arguments.contains("-kpAIAuthFail") {
       evMsg = T("没有通过 Face ID，没有修改。", "Face ID not confirmed. Nothing changed."); return
@@ -627,7 +731,14 @@ enum LedgerText {
     }
   }
   static func title(_ r: LedgerRow, feeStyle: MoneyText.FeeStyle? = nil) -> String {
+    let base = baseTitle(r, feeStyle: feeStyle)
+    return r.oldWallet ? T("旧钱包 · ", "Old wallet · ") + base : base
+  }
+  static func baseTitle(_ r: LedgerRow, feeStyle: MoneyText.FeeStyle? = nil) -> String {
     switch r.kind {
+    case "move":
+      if let m = r.moved, m > 0 { return T("钱包搬家 \(AnswerRules.format(m)) USDC（总额不变）", "Wallet move \(AnswerRules.format(m)) USDC (total unchanged)") }
+      return T("钱包内部调整（总额不变）", "Internal wallet adjustment (total unchanged)")
     case "deposit": return T("充值", "Deposit")
     case "withdraw":
       // t1129: the wallet-paid network fee of the same withdrawal is part of this one row (amount shown = total that left).
@@ -931,7 +1042,10 @@ struct MainWithdrawView: View {
         phase = .failed(T("没能在链上确认收款账户是这个钱包的主人。", "Couldn't confirm on-chain that the destination owns this wallet. ") + stopped); return }
       var vault: String? = nil
       if let v = x.vault {
-        if VaultCheck.problem(server: v, chain: await VaultCheck.fetch(wallet: x.wallet)) != nil { phase = .failed(T("启付钱包地址和链上记录对不上。", "The vault address doesn't match the chain. ") + stopped); return }
+        // t1531 (decision 246): resolve the suite first (a remembered one is never changed), read the chain with two agreeing nodes, and tell "couldn't read" from "doesn't match"
+        let chainRead = await VaultCheck.readForServerVault(wallet: x.wallet, serverVault: v)
+        if VaultCheck.isUnreadable(chainRead) { AuthLog.note("withdraw", "vault read failed: not a mismatch"); phase = .failed(T("连不上网络，请稍后再试。", "Can't connect. Please try again.")); return }
+        if VaultCheck.problem(server: v, chain: chainRead.address) != nil { AuthLog.note("withdraw", "vault mismatch with chain"); phase = .failed(T("启付钱包地址和链上记录对不上。", "The vault address doesn't match the chain. ") + stopped); return }
         vault = v
       }
       // t1266 (fix 12): balances from two public nodes that agree (VaultCheck.usdcBalanceAgreed)
@@ -1008,7 +1122,10 @@ enum WalletDiscovery {
     var r = URLRequest(url: base.appendingPathComponent(path)); r.setValue(Loc.code, forHTTPHeaderField: "x-kp-lang"); r.httpMethod = "POST"; r.setValue("application/json", forHTTPHeaderField: "content-type")
     r.httpBody = try JSONSerialization.data(withJSONObject: body); let (d, resp) = try await URLSession.shared.data(for: r)
     let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
-    if let h = resp as? HTTPURLResponse, h.statusCode >= 400 { throw NSError(domain: "kipurse", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: h.statusCode == 404 ? L("没有找到这台手机的钱包") : ServerText.text(code: j["error"] as? String, status: h.statusCode)]) }
+    if let h = resp as? HTTPURLResponse, h.statusCode >= 400 {
+      if let msg = ServerText.message(from: j) { throw NSError(domain: "kipurse", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: msg]) }   // t1436 / decision 209
+      throw NSError(domain: "kipurse", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: h.statusCode == 404 ? L("没有找到这台手机的钱包") : ServerText.text(code: j["error"] as? String, status: h.statusCode)])
+    }
     return j
   }
 }
@@ -1043,16 +1160,24 @@ enum OnboardAPI {
   }
   static func decode(_ d: Data, _ r: URLResponse) throws -> JSONValue {
     let j = (try? JSONDecoder().decode(JSONValue.self, from: d)) ?? .null
-    if let h = r as? HTTPURLResponse, h.statusCode >= 400 { throw NSError(domain: "kipurse", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: friendly(j["error"]?.string, h.statusCode)]) }
+    if let h = r as? HTTPURLResponse, h.statusCode >= 400 {
+      let msg = j["message"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let text = (msg?.isEmpty == false) ? msg! : friendly(j["error"]?.string, h.statusCode)   // t1436 / decision 209
+      throw NSError(domain: "kipurse", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: text])
+    }
     return j
   }
   static func get(_ p: String, owner: String? = nil) async throws -> JSONValue {
     var u = server.appendingPathComponent(p)
     if let owner, var c = URLComponents(url: u, resolvingAgainstBaseURL: false) { c.queryItems = [.init(name: "owner", value: owner)]; if let cu = c.url { u = cu } }
-    let (d, r) = try await URLSession.shared.data(from: u); return try decode(d, r) }
+    do { let (d, r) = try await URLSession.shared.data(from: u); return try decode(d, r) }
+    catch { if (error as NSError).domain == "kipurse" || ServerText.isCancel(error) { throw error }; throw ServerText.connectFailure(underlying: error) }   // t1507 (Claude L-2): cancels pass through so Platform.isURLCancel works
+  }
   static func post(_ p: String, _ b: [String: Any]) async throws -> JSONValue {
     var q = URLRequest(url: server.appendingPathComponent(p)); q.setValue(Loc.code, forHTTPHeaderField: "x-kp-lang"); q.httpMethod = "POST"; q.setValue("application/json", forHTTPHeaderField: "content-type")
-    q.httpBody = try JSONSerialization.data(withJSONObject: b); let (d, r) = try await URLSession.shared.data(for: q); return try decode(d, r)
+    q.httpBody = try JSONSerialization.data(withJSONObject: b)
+    do { let (d, r) = try await URLSession.shared.data(for: q); return try decode(d, r) }
+    catch { if (error as NSError).domain == "kipurse" || ServerText.isCancel(error) { throw error }; throw ServerText.connectFailure(underlying: error) }   // t1507 (Claude L-2): cancels pass through so Platform.isURLCancel works
   }
   /// The phone key: Secure Enclave on a device. The simulator has no Secure Enclave, so DEBUG simulator runs use a throwaway software key.
   static func key() throws -> ([UInt8], [UInt8]) {

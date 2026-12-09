@@ -12,7 +12,7 @@ final class T1282ReloginTests: XCTestCase {
   let F = "0x00000000000000000000000000000000000000ff"
   var savedT: ChainRPC.Transport!, savedAny: ChainRPC.AnyTransport!, suite: UserDefaults!
   override func setUp() { savedT = ChainRPC.transport; savedAny = ChainRPC.anyTransport
-    suite = UserDefaults(suiteName: "t1282-\(UUID().uuidString)"); SafetyCaps.store = suite; ChainLedger.store = suite; SafetyCaps.query = nil }
+    suite = UserDefaults(suiteName: "t1282-\(UUID().uuidString)"); SafetyCaps.store = suite; ChainLedger.store = suite; SafetyCaps.query = nil; SafetyCaps.lastNode.set(nil) }
   override func tearDown() { ChainRPC.transport = savedT; ChainRPC.anyTransport = savedAny; SafetyCaps.store = .standard; ChainLedger.store = .standard; Loc.override = nil }
   let one = "0x" + String(repeating: "0", count: 63) + "1", zero = "0x" + String(repeating: "0", count: 64)
   func head(_ h: Int64) -> String { "0x" + String(h, radix: 16) }
@@ -52,20 +52,20 @@ final class T1282ReloginTests: XCTestCase {
       if m == "eth_blockNumber" { return self.head(56_750_000) }
       if m == "eth_call" { lock.lock(); callsByNode[u.host!, default: 0] += 1; lock.unlock(); return self.one }
       throw URLError(.badServerResponse) }
-    var finderCalls = 0, checkCalls = 0
+    let finderCalls = T1530Counter(), checkCalls = T1530Counter()   // t1530: the first batch of windows is asked together (up to parallelWindows)
     ChainRPC.anyTransport = { u, m, p in
       guard m == "eth_getLogs" else { throw URLError(.badServerResponse) }
-      if u == ChainRPC.nodes[0] { finderCalls += 1; return self.logsFor(p, at: 56_707_597, self.permLog) }
+      if u == ChainRPC.nodes[0] { finderCalls.bump(); return self.logsFor(p, at: 56_707_597, self.permLog) }
       let f = p[0] as! [String: Any]; XCTAssertEqual(f["fromBlock"] as? String, f["toBlock"] as? String, "second node checks ONE block")
-      checkCalls += 1; return self.logsFor(p, at: 56_707_597, self.permLog) }
+      checkCalls.bump(); return self.logsFor(p, at: 56_707_597, self.permLog) }
     let r = await SafetyCaps.read(account: A)
     XCTAssertEqual(r.caps, .ready(single: 1_000_000_000, daily: 10_000_000_000, term: 100_000_000_000))
-    XCTAssertEqual(finderCalls, 1); XCTAssertEqual(checkCalls, 1)
+    XCTAssertGreaterThanOrEqual(finderCalls.value, 1); XCTAssertLessThanOrEqual(finderCalls.value, SafetyCaps.parallelWindows); XCTAssertEqual(checkCalls.value, 1)
     XCTAssertGreaterThanOrEqual(callsByNode.count, 2, "isValid agreed by two different nodes (asked in parallel)")
     XCTAssertEqual(SafetyCaps.memo(A)?.blockConfirmed, true)
     // next read: no new log scan for old blocks and no second block check; isValid is asked again
     let r2 = await SafetyCaps.read(account: A)
-    XCTAssertEqual(r2.caps, r.caps); XCTAssertEqual(checkCalls, 1)
+    XCTAssertEqual(r2.caps, r.caps); XCTAssertEqual(checkCalls.value, 1)
   }
   func testNotValidAnyMoreIsUnset() async {
     ChainRPC.transport = { _, m, _ in if m == "eth_blockNumber" { return self.head(56_750_000) }; if m == "eth_call" { return self.zero }; throw URLError(.badServerResponse) }
@@ -99,14 +99,14 @@ final class T1282ReloginTests: XCTestCase {
   }
   func testNeverSetScansToFloorOnceThenUnset() async {
     ChainRPC.transport = { _, m, _ in if m == "eth_blockNumber" { return self.head(62_372_567) }; throw URLError(.badServerResponse) }
-    var calls = 0
-    ChainRPC.anyTransport = { u, _, _ in calls += 1; return [] as [Any] }
+    let counter = T1530Counter()
+    ChainRPC.anyTransport = { u, _, _ in counter.bump(); return [] as [Any] }   // t1530: windows are asked in parallel, so the count is lock-protected
     let r = await SafetyCaps.read(account: A)
     XCTAssertEqual(r.caps, .unset)
-    XCTAssertLessThanOrEqual(calls, SafetyCaps.maxCalls)
-    let again = calls
+    XCTAssertLessThanOrEqual(counter.value, SafetyCaps.maxCalls)
+    let again = counter.value
     let r2 = await SafetyCaps.read(account: A)
-    XCTAssertEqual(r2.caps, .unset); XCTAssertLessThanOrEqual(calls - again, 1, "memo: later reads only scan new blocks")
+    XCTAssertEqual(r2.caps, .unset); XCTAssertLessThanOrEqual(counter.value - again, 1, "memo: later reads only scan new blocks")
   }
   func testRealDepthFoundWithinOneRead() async {
     // the owner's permission was 1,416,156 blocks below the head: must be found in ONE read (budget 240 × 50,000)
@@ -222,7 +222,7 @@ final class T1282ReloginTests: XCTestCase {
   func root(_ f: String) throws -> String { try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(f), encoding: .utf8) }
   func testAppWiring() throws {
     let am = try root("App/Sources/AppModel.swift"), card = try root("App/Sources/LifeTab.swift"), simple = try root("App/Sources/SimpleMode.swift")
-    XCTAssertTrue(am.contains("ChainLedger.forgetAll(); SafetyCaps.forgetAll()"), "sign-out / move reset forgets the scan state")
+    XCTAssertTrue(am.contains("ChainLedger.forgetAll(); if !keepSafetyCursor { SafetyCaps.forgetAll() }"), "sign-out / move reset forgets the records scan; the safety-limit scan only when not kept (t1530)")
     XCTAssertTrue(am.contains("for round in 0..<ChainLedger.maxRounds") && am.contains("ChainLedger.cursor(w)?.oldest == before?.oldest"), "records scanned in bounded rounds, stopping when a node limit stops progress")
     XCTAssertTrue(am.contains("next = next.withBalance(v); state = next"), "balance shown before the records / limits reads")
     XCTAssertTrue(card.contains("m.balanceRevealed && !s.balanceKnown") && card.contains("\"balance.loading\""), "加载中 instead of 0")

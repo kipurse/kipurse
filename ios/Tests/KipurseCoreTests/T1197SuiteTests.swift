@@ -5,8 +5,18 @@ import XCTest
 final class T1197SuiteTests: XCTestCase {
   let W = "0x0eBd05A4a2226a59790600a54129f4b0E90fC817", v53 = "0xe635ab8852c3cb3b2125d3cb45018657ef73946b", v52 = "0x5d0136641655ad46eff24b243c3555a714f4317b"
   let owner0 = "0x515010c2e41F98CdDd76B819EE69DC832c0939B6", owner0Vault = "0x08FdA35764ea7999E69f644688552ff91b277d42"
-  override func setUp() { KipurseSuite.pin(nil); for w in [W, owner0] { UserDefaults.standard.removeObject(forKey: "kp.suite." + w.lowercased()) } }
-  override func tearDown() { setUp() }
+  var savedOperatorInfo: [String: Any] = [:]
+  override func setUp() {
+    super.setUp()
+    savedOperatorInfo = TestOperator.pushProductionAPIHost()
+    XCTAssertEqual(SignHost.apiHost, "pay.kipurse.com")
+    KipurseSuite.pin(nil); for w in [W, owner0] { UserDefaults.standard.removeObject(forKey: "kp.suite." + w.lowercased()) }
+  }
+  override func tearDown() {
+    KipurseSuite.pin(nil); for w in [W, owner0] { UserDefaults.standard.removeObject(forKey: "kp.suite." + w.lowercased()) }
+    Operator.info = savedOperatorInfo
+    super.tearDown()
+  }
 
   func testPublishedAddresses() {
     XCTAssertEqual(KipurseSuite.v52.adapter.lowercased(), "0x05320bed08309f66316f7d73e2d0be110400fbb2")

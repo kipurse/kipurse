@@ -18,10 +18,35 @@ public enum VaultCheck {
     guard let s = server else { return nil }
     guard let c = chain else { return "couldn't confirm your vault address on-chain" }
     return s.lowercased() == c ? nil : "the server's vault address does not match the chain" }
+  /// t1531 (decision 246): what the chain says about this wallet's vault. `.unreadable` (no two nodes agreed / no answer) is NOT a mismatch.
+  public enum Read: Equatable, Sendable { case vault(String), noVault, unreadable
+    public var address: String? { if case .vault(let a) = self { return a }; return nil } }
+  /// Default (rpc == nil): two different nodes must give the same answer (ChainRPC.ethCall agreed), one retry when nothing could be read.
+  /// An explicit `rpc` keeps the old single-node call (tests / tools only).
+  public static func fetchResult(adapter: String = PhoneTrust.mainnetAdapter, wallet: String, rpc: URL? = nil, retries: Int = 1, retryDelayNs: UInt64 = 600_000_000) async -> Read {
+    guard let d = callData(wallet: wallet) else { return .unreadable }
+    for attempt in 0...max(0, retries) {
+      let r: String?
+      if let rpc { r = try? await GasCheck.call(rpc, "eth_call", [["to": adapter, "data": d], "latest"]) }
+      else { r = await ChainRPC.ethCall(adapter, d, agreed: true) }
+      if let r { if let a = decode(r) { return .vault(a) }
+        let h = r.lowercased().replacingOccurrences(of: "0x", with: "")
+        if h.count == 64, h.allSatisfy({ $0 == "0" }) { return .noVault }   // the chain answered: this wallet has no vault under this adapter
+        return .unreadable }   // malformed answer: never a vault, never "no vault"
+      if attempt < retries { try? await Task.sleep(nanoseconds: retryDelayNs) }
+    }
+    return .unreadable }
   public static func fetch(adapter: String = PhoneTrust.mainnetAdapter, wallet: String, rpc: URL? = nil) async -> String? {
-    guard let d = callData(wallet: wallet) else { return nil }
-    guard let r = try? await GasCheck.call(rpc ?? GasCheck.rpc ?? publicRPC, "eth_call", [["to": adapter, "data": d], "latest"]) else { return nil }
-    return decode(r) }
+    await fetchResult(adapter: adapter, wallet: wallet, rpc: rpc).address }
+  /// t1531: the withdraw check. The suite is resolved first (KipurseSuite.detect: a remembered suite is never changed; a suite is
+  /// adopted only when the server's vault is exactly the vault THIS phone computes for it AND two nodes see code there), then the chain is read
+  /// under that suite's adapter. The caller still requires `problem(server:chain:) == nil`, so the server's vault must equal the chain's.
+  public static func readForServerVault(wallet: String, serverVault: String?, code: ((String) async -> String?)? = nil,
+                                        retries: Int = 1, retryDelayNs: UInt64 = 600_000_000) async -> Read {
+    let suite = await KipurseSuite.detect(wallet: wallet, serverVault: serverVault, code: code)
+    return await fetchResult(adapter: suite.adapter, wallet: wallet, retries: retries, retryDelayNs: retryDelayNs) }
+  /// True when the problem is only that the chain could not be read (so the screen must not say "doesn't match").
+  public static func isUnreadable(_ r: Read) -> Bool { r == .unreadable }
 
   // t784: pre-sign facts read from the chain by the phone itself (never from the Kipurse server).
   public static let usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"

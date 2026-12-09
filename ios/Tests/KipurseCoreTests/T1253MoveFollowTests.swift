@@ -66,7 +66,8 @@ final class T1253MoveFollowTests: XCTestCase {
   }
   func testAppWiresItOnlyFromChainChecks() throws {
     let src = try String(contentsOfFile: #filePath.replacingOccurrences(of: "Tests/KipurseCoreTests/T1253MoveFollowTests.swift", with: "App/Sources/AppModel.swift"), encoding: .utf8)
-    XCTAssertTrue(src.contains("MoveFollow.target(current:"))
-    XCTAssertTrue(src.contains("KipurseSuite.remember(.v55, wallet: nw)"))
+    // KIP-49 (decision 252): the app now uses the chain version (MoveFollow.follow), which keeps the V5.4 -> V5.5 hop identical to target.
+    XCTAssertTrue(src.contains("MoveFollow.follow(current:"))
+    XCTAssertTrue(src.contains("KipurseSuite.remember(f.suite, wallet: nw)"))
   }
 }

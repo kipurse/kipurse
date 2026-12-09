@@ -93,7 +93,7 @@ export async function decide({env = process.env, suite, wallet, adapter, chainId
   everyday, feeFor = a => (a * 1000n + 999_999n) / 1_000_000n, orderUsed}) {
   const card = (reason, extra = {}) => ({route: 'card', reason, ...extra});
   if (!enabled(env)) return card('flag_off');
-  if (suite !== 'v5.4' && !(suite === 'v5.5' && String(env?.KIPURSE_V55 ?? '').trim() === '1')) return card('suite_not_v54');   // t1250: V5.5 keeps the V5.4 grant model (flag only)
+  if (suite !== 'v5.4' && !(suite === 'v5.5' && String(env?.KIPURSE_V55 ?? '').trim() === '1') && !(suite === 'v5.5s' && String(env?.KIPURSE_V55S ?? '').trim() === '1')) return card('suite_not_v54');   // KIP-49 decision 252: v5.5s keeps the same grant model (flag only)   // t1250: V5.5 keeps the V5.4 grant model (flag only)
   const n = normalizeSignedOrder(signedOrder); if (!n.ok) return card(n.code);
   const o = n.order;
   // 1) the signer: recovered == claimed == the one the merchant publishes on its verified origin

@@ -37,7 +37,7 @@ export const VECTORS=[
   V('refuse: negative',TPL,{single:'5000000',daily:'20000000',openSingle:'-1',openDaily:'2000000'},{error:'bad_stranger_amount'}),
 ];
 const out=r=>r.error?{error:r.error}:r;
-const IOS=new URL('../../../../../../kipurse-ios/Kipurse/Tests/KipurseCoreTests/',import.meta.url);
+const IOS=new URL('../test/fixtures/private-ios-checkout/',import.meta.url);
 
 test('t1281 formula: every vector, and the shared fixture for the phone is written',()=>{
   for(const v of VECTORS)assert.deepEqual(out(subCaps(v.choice,v.base)),v.expect,v.name);

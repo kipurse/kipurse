@@ -88,7 +88,7 @@ test('t1281: the one formula (spend-cost.mjs)',()=>{const pr={ppm:1000n,maxNetwo
   assert.equal(incomingCost(998000n,{ppm:1000n}),998998n);assert.equal(incomingCost(998000n,{ppm:1000n,networkFee:3500n}),1002498n);});
 
 test('t1281: the iOS cross-test fixture is exactly what the server formula generates (scripts/t1281-spend-cost-fixture.mjs)',async()=>{
-  const {execFileSync}=await import('node:child_process');const p=new URL('../../../../../../kipurse-ios/Kipurse/Tests/KipurseCoreTests/t1281-spend-cost.json.txt',import.meta.url);
+  const {execFileSync}=await import('node:child_process');const p=new URL('../test/fixtures/private-ios-checkout/t1281-spend-cost.json.txt',import.meta.url);
   if(!fs.existsSync(p))return;   // the iOS repo is not next to this checkout (CI / public export)
   const gen=execFileSync(process.execPath,[new URL('../scripts/t1281-spend-cost-fixture.mjs',import.meta.url).pathname],{encoding:'utf8'});
   assert.equal(fs.readFileSync(p,'utf8'),gen);

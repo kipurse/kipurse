@@ -2,7 +2,7 @@ import SwiftUI
 
 /// t991 — THE Kipurse design system (frozen). Every screen takes colours, type, spacing and radii from here.
 /// Changing a value here changes every screen and fails the UI snapshot tests (UITests/UISnapshotUITests) on purpose:
-/// re-approve the reference screenshots only together with an update of ~/t968/UI_SPEC.md.
+/// re-approve the reference screenshots only together with an update of the UI spec.
 enum KP {
   /// 8-pt spacing scale.
   enum Space { static let xxs: CGFloat = 4, xs: CGFloat = 8, s: CGFloat = 12, m: CGFloat = 16, page: CGFloat = 20, l: CGFloat = 24, xl: CGFloat = 32

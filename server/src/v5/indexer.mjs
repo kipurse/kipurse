@@ -30,7 +30,7 @@ export function createTransferIndex({pub,token,file,chunk=100,maxSpan=2000,minIn
     getBlk:db.prepare('SELECT t FROM blk WHERE block=?'),putBlk:db.prepare('INSERT OR IGNORE INTO blk(block,t) VALUES(?,?)'),
     delAddr:db.prepare('DELETE FROM addr WHERE a=?'),
   };
-  let busy=null,last=0,span=BigInt(maxSpan);
+  let busy=null,last=0,span=BigInt(maxSpan),lastSkipped=new Set();
   /** Start indexing these addresses from fromBlock (idempotent; an earlier fromBlock re-backfills from there). */
   function track(addresses,fromBlock){const fb=Number(fromBlock);let changed=0;
     for(const x of addresses){if(!x)continue;const a=lc(getAddress(x));const r=q.getAddr.get(a);
@@ -60,7 +60,12 @@ export function createTransferIndex({pub,token,file,chunk=100,maxSpan=2000,minIn
       db.exec('BEGIN');try{for(const a of group)q.setNext.run(to+1,a);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}advanced=true;
       if(!frontierDone&&to>=head)frontierDone=true;
       if(span<BigInt(maxSpan))span*=2n;}
-    if(skip.size&&!advanced)throw Object.assign(Error('index: every pending address failed'),{code:'index_rpc'});   // nothing moved at all: report like before
+    lastSkipped=skip;
+    /* t1412 (real-history validation): never fail the whole sync because of a few refused addresses while other addresses are current;
+       only when NOTHING is usable (no address advanced and none is at the head) report it like before. The wallets whose addresses were
+       skipped find out through failed() and report "can't read right now" themselves (same as the legacy per-wallet scan). */
+    const anyCurrent=q.allAddr.all().some(r=>r.next>head);
+    if(skip.size&&!advanced&&!anyCurrent)throw Object.assign(Error('index: every pending address failed'),{code:'index_rpc'});
   }
   /** Bring every tracked address up to the chain head (throttled; concurrent callers share one run). */
   function refresh({force=false}={}){if(!force&&now()-last<minIntervalMs)return busy??Promise.resolve();if(busy)return busy;
@@ -80,5 +85,7 @@ export function createTransferIndex({pub,token,file,chunk=100,maxSpan=2000,minIn
       for(const a of A)for(const r of db.prepare('SELECT tx,li,frm,too FROM xfer WHERE frm=? OR too=?').all(a,a))if(!keep.has(r.frm)&&!keep.has(r.too))del.run(r.tx,r.li);
       db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
     return {ok:true};}
+  /** t1412: true when one of these addresses was refused by the RPC in the last sync (its rows may be behind) */
+  function failed(addresses){return addresses.filter(Boolean).some(x=>lastSkipped.has(lc(getAddress(x))));}
   function close(){try{db.close();}catch{}}
-  return {track,refresh,transfersFor,scannedTo,forget,close,_db:db};}
+  return {track,refresh,transfersFor,scannedTo,failed,forget,close,_db:db};}

@@ -16,14 +16,18 @@ public enum SignHost {
     guard s.contains("."), s.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }), !s.hasPrefix("."), !s.hasSuffix(".") else { return "" }
     return s
   }
-  public static let apiHost = "pay.kipurse.com"
+  /// Production default. A reviewer/sandbox build sets Info.plist KipurseMainnetServer (Operator.server) to the isolated host.
+  public static var apiHost: String {
+    if let h = Operator.server?.host?.lowercased(), !h.isEmpty { return h }
+    return "pay.kipurse.com"
+  }
   /// sha256(index.html) of the published static build (gateway/pages/PIN.json).
   public static let indexSHA256 = "ddde94acce2897aa2d8b4997680b2bbbea2a60f6f12aa83ea5e682cf488250a3"  // t1346 /v13 = kpshell.v12.js + withdraw.v5 / limits.v5 / resume.v2 (same pages, fixed fee address = company Safe 0x82ec…64fD); /v12 = 7edff9ce… stays live for builds ≤ 111. Was: t1139 /v12 = kpshell.v11.js + resume.v1.js (resume after an emergency stop: lift the on-chain pause, fee from the wallet); /v11 = 8699bc87… stays live for build 61. Was: t1125 /v11 = kpshell.v10.js + limits.v4.js (limits page signs only the decision 63 wallet-fee batch; no sub-account step; neutral refusal); /v10 = 273d742a… stays live for build 57. Was: t1120 /v10 = kpshell.v9.js + withdraw.v4.js (everyday withdraw: network fee from the wallet USDC, same confirmation); /v9 = a9007ee6… stays live for build 55. Was: t1103 /v9 = kpshell.v8.js + limits.v2.js (wallet-pays limits: approve 0x6666 + cap change); /v8 = f27cad0e… stays live for build 49. Was: t1040 /v8 set (dark glass CSS shell; business bundles same as /v7); /v7 = b249…; /v6 = 6def…; v1–v7 stay live for older builds
   /// The signing set this build uses on the sign host (the v1 set at "/" stays byte-identical for older builds).
   public static let setPrefix = "/v13"   // t1346: fee address = company Safe; /v12 remains for the previous build. Was: t1139: resume.v1 (lift the on-chain pause); /v11 remains for the previous build. Was: t1125: limits.v4 (wallet-fee batch only); /v10 remains for the previous build. Was: t1120: wallet-pays everyday withdraw bundle; /v9 remains for the previous build. Was: t1103: wallet-pays limits bundle; /v8 remains for the previous build. Was: t1040: /v8 = v7 + dark glass/neon CSS shell (kpshell.v7 + deposit-ui.v7 colors). Business JS same as /v7. /v7 unchanged for installed builds
   public static let previousPrefix = "/v12"   // prior pin set kept live for older builds
   /// Server pages that run a Coinbase wallet batch and therefore must open through the pinned shell.
-  public static let moved: Set<String> = ["/onboard", "/onboard/new", "/deposit", "/owner/limits", "/owner/withdraw", "/owner/emergency", "/approve/trust", "/phone/enroll", "/phone/revoke", "/safety/resume"]
+  public static let moved: Set<String> = ["/onboard", "/onboard/new", "/deposit", "/owner/limits", "/owner/withdraw", "/owner/emergency", "/approve/trust", "/phone/enroll", "/phone/revoke", "/safety/resume", "/owner/open"]  // t1520: "/owner/open" = the V5.6 opening confirmation page; the pinned /v13 shell has no bundle for it (fails closed, unknown_script) until the owner approves the /v14 deploy + pin flip (handoff/run/t1520/v14)
 
   static func corePath(_ p: String) -> String {
     let parts = p.split(separator: "/", omittingEmptySubsequences: true)

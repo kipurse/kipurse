@@ -38,7 +38,17 @@ final class KipurseUITests: XCTestCase {
   func tapPreset(_ label: String, _ index: Int) {
     let e = app.buttons.matching(NSPredicate(format: "label == %@", label)).element(boundBy: index)
     revealAboveTabBar(e)
-    e.tap()
+    // t1577d (Claude #171): in the long run a tap on a row right under the nav bar, just after a swipe, was dropped (single stayed 10.05 > daily 5,
+    // the error then hid limits.fee). Keep the row clear of the nav bar too, let it settle, and check the tap took (the preset gets .isSelected); retry twice.
+    let nb = app.navigationBars.firstMatch; var n = 0
+    while nb.exists && e.exists && e.frame.minY < nb.frame.maxY + 12 && n < 6 {
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))); n += 1 }
+    for attempt in 0..<3 {
+      tapWhenReady(e, timeout: 3)
+      let end = Date().addingTimeInterval(3); while Date() < end && !e.isSelected { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+      if e.isSelected { break }; print("t1577d tapPreset \(label)#\(index) not selected after tap \(attempt + 1), frame=\(e.frame)")
+    }
+    XCTAssertTrue(e.isSelected, "preset \(label) #\(index) did not take")
   }
   /// Sheets slide in; a tap during the animation can be dropped. Wait until the element is hittable and settled, then tap.
   func tapWhenReady(_ e: XCUIElement, timeout: TimeInterval = 8) {
@@ -694,7 +704,7 @@ final class KipurseUITests: XCTestCase {
       let b = app.buttons["cb.signin"]; XCTAssertTrue(b.waitForExistence(timeout: 10)); b.tap()
       XCTAssertTrue(app.descendants(matching: .any)["wallet.title"].firstMatch.waitForExistence(timeout: 10), "t1001: returning user lands in the wallet home"); shot("newphone-1-\(lang)")
       sleep(2)   // t1209: let the first launch finish persisting the bind state before it is killed (pre-existing flake, A/B 2/3 = 2/3)
-      app.terminate()
+      app?.terminate()
       app = XCUIApplication(); app.launchArguments = ["-kp.lang", lang, "-kpKeepUnbound"]; app.launch()
       XCTAssertTrue(app.buttons["cb.signin"].waitForExistence(timeout: 30), "come back = sign in with Coinbase again")   // t1209: 15->30 s
       XCTAssertFalse(app.buttons["main.retry"].exists); shot("newphone-2-\(lang)")
@@ -1235,6 +1245,30 @@ final class KipurseUITests: XCTestCase {
       for n in ["muse", "grok", "claude", "siri"] { XCTAssertTrue(app.descendants(matching: .any)["life.agent.\(n)"].waitForExistence(timeout: 8), "\(demo) \(n)") }
       for (n, st) in want { let l = app.descendants(matching: .any)["life.agent.\(n)"].label; XCTAssertTrue(l.contains(st), "\(demo) \(n): \(l)") }
       app.terminate()
+    }
+  }
+
+  /// t1429 (decision 203): the AI page shows a single Siri row from the server record (zh + en shots).
+  @MainActor
+  func testT1429SingleSiriRow() {
+    let dir = NSTemporaryDirectory() + "t1429-shots"   // t1568: no personal path (export to open source)
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    for lang in ["zh", "en"] {
+      let loc = lang == "zh" ? "zh-Hans" : "en"
+      app?.terminate()
+      app = XCUIApplication()
+      app.launchArguments = ["-demo", "main-all", "-tab", "agents", "-kp.lang", lang, "-kpSiriOn", "-kpSkipFaceID",
+                             "-AppleLanguages", "(\(loc))", "-AppleLocale", lang == "en" ? "en_US" : "zh_CN"]
+      app.launch()
+      XCTAssertTrue(app.buttons["agent.siri.on"].waitForExistence(timeout: 12), lang)
+      XCTAssertEqual(app.buttons.matching(identifier: "agent.siri.on").count, 1, "\(lang) must show exactly one connected Siri row")
+      XCTAssertEqual(app.buttons.matching(identifier: "agent.siri.connect").count, 0, "\(lang) must not also show the Siri connect button")
+      let extraSiri = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'agent.extra.' AND identifier CONTAINS[c] 'siri'"))
+      XCTAssertEqual(extraSiri.count, 0, "\(lang) must not also list Siri under Other AI")
+      Thread.sleep(forTimeInterval: 1)
+      let png = app.screenshot().pngRepresentation
+      try! png.write(to: URL(fileURLWithPath: "\(dir)/agents-siri-\(lang).png"))
+      let a = XCTAttachment(screenshot: app.screenshot()); a.name = "t1429-agents-siri-\(lang)"; a.lifetime = .keepAlways; add(a)
     }
   }
 }

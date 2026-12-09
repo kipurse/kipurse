@@ -100,7 +100,7 @@ export function overWalletView({payee,amountAtomic,name,reason}){const amt=fmtUs
  */
 /** t1264: fingerprint of what the AI asked to pay under one idempotency key (payee / amount / order reference fields only; never secrets;
  *  not merchantPurchaseId: a merchant-order retry may carry a fresh one, the merchant's order response decides that order) */
-export function askReqHash(a){if(!a||typeof a!=='object')return null;const pick={};for(const k of ['to','amount','payment','orderRef','origin','url','payee_name','escrowFor'])if(a[k]!==undefined&&a[k]!==null)pick[k]=a[k];
+export function askReqHash(a){if(!a||typeof a!=='object')return null;const pick={};for(const k of ['to','amount','payment','orderRef','origin','url','payee_name'])if(a[k]!==undefined&&a[k]!==null)pick[k]=a[k];
   if(!Object.keys(pick).length)return null;return createHash('sha256').update(JSON.stringify(pick,(k,v)=>typeof v==='bigint'?v.toString():typeof v==='string'&&/^0x[0-9a-fA-F]{40}$/.test(v)?v.toLowerCase():v)).digest('hex');}
 export function createAskFlow(E){const ASK=E.ownerAsks;
   /* t1264: a key whose ask belongs to ANOTHER request (same agent + key, different payee / amount / order) never answers with that ask (never 'paid') */

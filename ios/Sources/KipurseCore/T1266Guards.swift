@@ -20,14 +20,14 @@ public enum WalletVerify {
   public static func predicted(owner: String) -> Set<String> {
     var out = Set<String>()
     if let w = BatchVerify.predictWallet(owner: owner) { out.insert(w.lowercased()) }
-    for t in [KipurseSuite.v52.trust, KipurseSuite.v53.trust, KipurseSuite.v54.trust, KipurseSuite.v55.trust] {
+    for t in [KipurseSuite.v52.trust, KipurseSuite.v53.trust, KipurseSuite.v54.trust, KipurseSuite.v55.trust, KipurseSuite.v55s.trust] {
       if let w = KeySeat.predictWallet(owner: owner, trust: t) { out.insert(w.lowercased()) }
     }
     return out
   }
   /// Seats this owner can have (one per suite trust): candidates for "this phone's key is the wallet's approver".
   public static func seats(owner: String) -> [String] {
-    [KipurseSuite.v52.trust, KipurseSuite.v53.trust, KipurseSuite.v54.trust, KipurseSuite.v55.trust].compactMap { KeySeat.address(owner: owner, trust: $0)?.lowercased() }
+    [KipurseSuite.v52.trust, KipurseSuite.v53.trust, KipurseSuite.v54.trust, KipurseSuite.v55.trust, KipurseSuite.v55s.trust].compactMap { KeySeat.address(owner: owner, trust: $0)?.lowercased() }
   }
   public static func confirmed(wallet: String, owner: String, knownOwner: String?, x: [UInt8]?, y: [UInt8]?, approverHints: [String] = [],
                                call: MoveFollow.Call, code: MoveFollow.Code) async -> Bool {
@@ -50,7 +50,7 @@ public enum WalletVerify {
   public static func confirmed(wallet: String, owner: String, knownOwner: String?, x: [UInt8]?, y: [UInt8]?, approverHints: [String] = []) async -> Bool {
     await confirmed(wallet: wallet, owner: owner, knownOwner: knownOwner, x: x, y: y, approverHints: approverHints,
                     call: { to, data in await ChainRPC.ethCall(to, data, agreed: true) },
-                    code: { a in await ChainRPC.agreed("eth_getCode", [a, "latest"]) })
+                    code: { a in await ChainRPC.agreedFast("eth_getCode", [a, "latest"]) })   // t1530: all nodes at once, two equal answers decide (same rule as the eth_call above, no serial 5 s waits)
   }
 }
 

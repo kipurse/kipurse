@@ -22,13 +22,17 @@ public struct KipurseSuite: Equatable, Sendable {
   /// (the owner's move from V5.4, or a new opening while the server's KIPURSE_V55 flag is on). Matched first for a new opening, but only when the
   /// server's vault IS this wallet's V5.5 vault computed here; an existing wallet switches to V5.5 only when that vault also has code on chain.
   public static let v55 = KipurseSuite(name: "v5.5", adapter: KipurseV55.adapter, trust: KipurseV55.trust, factory: KipurseV55.vaultFactory, vaultImpl: KipurseV55.vaultImpl)
+  /// KIP-49 (decision 252): v5.5s = the V5.5 contracts redeployed with a FeeController whose admin is the company Safe. Same semantics as V5.5
+  /// (seat V2, kind-5 grants). NOT in `all` until the suite is deployed AND the owner approves enabling it for new openings; named() knows it so a
+  /// wallet remembered on v5.5s is recognised.
+  public static let v55s = KipurseSuite(name: "v5.5s", adapter: KipurseV55S.adapter, trust: KipurseV55S.trust, factory: KipurseV55S.vaultFactory, vaultImpl: KipurseV55S.vaultImpl)
   /// Newest first: a new opening is matched against V5.5, then V5.3, then V5.2.
   public static let all: [KipurseSuite] = [v55, v53, v52]
-  public static func named(_ n: String?) -> KipurseSuite? { (all + [v54]).first { $0.name == n } }
+  public static func named(_ n: String?) -> KipurseSuite? { (all + [v54, v55s]).first { $0.name == n } }
   /// t1214 / t1250: the merchant-signer grant (kind 5) exists on V5.4 and, with the same model, on V5.5 (domain = that suite's adapter).
-  public var signerGrants: Bool { self == .v54 || self == .v55 }
+  public var signerGrants: Bool { self == .v54 || self == .v55 || self == .v55s }
   /// t1250: V5.5 wallets carry the Face ID key seat V2 (owner index 1): kind 6 inline trust, low-s only, digests built inside the seat.
-  public var seatV2: Bool { self == .v55 }
+  public var seatV2: Bool { self == .v55 || self == .v55s }
 
   static let key = "kp.suite."
   static let lock = NSLock()
@@ -47,7 +51,7 @@ public struct KipurseSuite: Equatable, Sendable {
     return Hex.encode(Array(Keccak.hash([0xff] + f + ([UInt8](repeating: 0, count: 12) + w) + h).suffix(20))).lowercased() }
   /// The suite whose computed vault for this wallet is `vault` (nil = none of ours).
   public static func forVault(_ vault: String?, wallet: String) -> KipurseSuite? {
-    guard let v = vault?.lowercased() else { return nil }; return all.first { $0.vault(wallet: wallet) == v } }
+    guard let v = vault?.lowercased() else { return nil }; return (all + [v55s]).first { $0.vault(wallet: wallet) == v } }   // KIP-49 (decision 252): + v5.5s, so a v5.5s vault is never read as V5.2
 
   /// Existing wallet without a remembered suite: switch to V5.3 only when the server's vault is this wallet's V5.3 vault and it has
   /// code on chain (read by the phone itself). Never switches a wallet that is already remembered.
@@ -63,6 +67,11 @@ public struct KipurseSuite: Equatable, Sendable {
     if stored(wallet: w) == nil, let v = sv, v == v55.vault(wallet: w) {
       let c = await (code ?? agreedCode)(v)
       if let c, c.count > 2 { remember(.v55, wallet: w); return .v55 } }
+    // KIP-49 (decision 252): a wallet opened on (or moved to) v5.5s: same rule as V5.5 (server vault = this wallet's v5.5s vault computed here, and it has code
+    // on chain confirmed by two agreeing nodes). Before v5.5s is deployed that vault has no code, so nothing changes.
+    if stored(wallet: w) == nil, let v = sv, v == v55s.vault(wallet: w) {
+      let c = await (code ?? agreedCode)(v)
+      if let c, c.count > 2 { remember(.v55s, wallet: w); return .v55s } }
     let cur = stored(wallet: w) ?? (forVault(sv, wallet: w) == .v53 ? nil : .v52)
     if cur == .v52 || cur == nil, let v = sv, v == v54.vault(wallet: w) {
       let c = await (code ?? agreedCode)(v)

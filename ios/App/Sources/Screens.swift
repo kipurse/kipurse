@@ -40,7 +40,13 @@ struct Tx: Identifiable {
   var stateColor: Color { failed ? Brand.negative : pending ? Brand.caution : Brand.positive }
 }
 extension WalletState {
-  var txs: [Tx] { purchases.enumerated().map { Tx($1, $0) } }
+  var txs: [Tx] {
+    let p = purchases.enumerated().map { Tx($1, $0) }
+    // decision 266 (owner t1559): no AI payment list from the server (no read session / new wallet after a move) -> the AI payments in [zh]
+    // (chain rows, including earlier wallets) fill [zh], so it is never empty while payments exist.
+    if p.isEmpty { return LedgerLifeRows.payments(raw["ledger"]?.array ?? []).enumerated().map { Tx($1, $0) } }
+    return p
+  }
   /// t1281: local fallbacks count amount + fee + network fee, like the server and the on-chain caps
   var spentToday: Int64 { if let v = serverSpentToday { return v }; return txs.filter { !$0.failed && ($0.date.map(Calendar.current.isDateInToday) ?? false) }.reduce(0) { $0 + $1.cost(ppm: capFeePpm ?? 1000, maxNetworkFee: capMaxNetworkFee ?? 0) } }
   var spentTerm: Int64 { if let v = serverSpentTerm { return v }; return txs.filter { !$0.failed }.reduce(0) { $0 + $1.cost(ppm: capFeePpm ?? 1000, maxNetworkFee: capMaxNetworkFee ?? 0) } }
@@ -478,6 +484,8 @@ struct HomeTab: View {
           VStack(spacing: KP.Space.s) {
             WalletCard(s: s)
             if s.isMainnet || CommandLine.arguments.contains("-kpCBVHome") { HomeVerifyRow(ownerHint: s.owner) }   // t864
+            if s.isMainnet { OpeningEntryRow() }
+            if s.isMainnet { KeyChangeHomeCard() }   // decision 286 (t1574s7960): re-confirm trusts on a new phone; hidden unless a key change needs the owner   // t1528s7575 (owner-approved): open / upgrade row, only when there is something to open and OpeningV56.enabled
           }
           // t927: Face ID [zh] has ONE entry: [zh] → Face ID [zh] (home row removed)
           if s.active {
@@ -524,7 +532,7 @@ struct HomeTab: View {
               }.card(padding: 14)
             } }
           }
-        }.padding(.horizontal, KP.Space.page).padding(.bottom, 132)   // clears the floating tab bar on every size
+        }.padding(.horizontal, KP.Space.page).padding(.bottom, 132).openingEntryLoader()   // clears the floating tab bar on every size · t1526-r12 (B1): the opening row is loaded from this always-present container
       }
       .modifier(TabBarEdgeBacking())   // t1150: text scrolled under the glass tab bar no longer shows through as ghost text (background below stays)
       .background(MockBG()).refreshable { await m.refresh() }
@@ -776,14 +784,16 @@ struct AgentsTab: View {
     if let local = PhoneKey.cachedFingerprint() { siriOn = (local == fp) }
     else { siriOn = true; UserDefaults.standard.set(fp, forKey: "kp.phoneFP") }   // key present + server active; cache fp for next time
   }
+  var siriConnected: Bool { s.liveAgents.contains { AgentsSiriRows.serverSiriConnected(id: $0["id"]?.string, kind: $0["kind"]?.string, connected: $0["connected"]?.bool ?? false, revoked: $0["revoked"]?.bool ?? false) } }
   @ViewBuilder var siriLine: some View {
-    if siriOn {
+    if siriConnected {
       NavigationLink { AgentBuyView(t: AgentBuyTarget(id: "siri", name: "Siri", symbol: "waveform", kinds: ["siri"], card: nil), s: s) } label: {
-      AgentLine(name: "Siri", symbol: "waveform", on: siriOn, sub: siriOn ? T("嘿 Siri，用 Kipurse 付款", "“Hey Siri, pay with Kipurse”") : T("开通 Face ID 批准后就能用", "Works once Face ID approvals are on"), action: siriOn ? nil : T("连接", "Connect"))
+      AgentLine(name: "Siri", symbol: "waveform", on: true, sub: T("嘿 Siri，用 Kipurse 付款", "“Hey Siri, pay with Kipurse”"), action: nil)
     }.accessibilityIdentifier("agent.siri.on")
     } else {
       Button { AIConnect.begin(.siri, s: s, m: m, pending: $limitConnect, present: $showAILimits) } label: {   // t1071: use existing approval flow, no allowance/input prerequisite
-      AgentLine(name: "Siri", symbol: "waveform", on: siriOn, sub: siriOn ? T("嘿 Siri，用 Kipurse 付款", "“Hey Siri, pay with Kipurse”") : T("开通 Face ID 批准后就能用", "Works once Face ID approvals are on"), action: siriOn ? nil : T("连接", "Connect"))
+      // t1429: siriOn only styles the connect button (Face ID already on vs still needed); it must not add a second connected row.
+      AgentLine(name: "Siri", symbol: "waveform", on: false, sub: siriOn ? T("嘿 Siri，用 Kipurse 付款", "“Hey Siri, pay with Kipurse”") : T("开通 Face ID 批准后就能用", "Works once Face ID approvals are on"), action: T("连接", "Connect"))
     }.buttonStyle(.plain).accessibilityIdentifier("agent.siri.connect")
     }
   }
@@ -813,11 +823,14 @@ struct AgentsTab: View {
   }
   @ViewBuilder func extraRow(_ a: JSONValue) -> some View {
     let on = a["connected"]?.bool ?? false
+    let xid = a["id"]?.string ?? "unknown"
     if on && s.isMainnet, let id = a["id"]?.string {
       NavigationLink { AgentBuyView(t: AgentBuyTarget(id: id, name: a["name"]?.string ?? "AI", symbol: AgentGallery.symbols[a["kind"]?.string ?? ""], kinds: [id, a["kind"]?.string ?? id], card: nil), s: s) } label: {
         AgentLine(name: a["name"]?.string ?? "AI", symbol: AgentGallery.symbols[a["kind"]?.string ?? ""], on: true, sub: usedText(a["lastUsed"]?.string)) }
+      .accessibilityIdentifier("agent.extra.\(id)")
     } else {
     AgentLine(name: a["name"]?.string ?? "AI", symbol: AgentGallery.symbols[a["kind"]?.string ?? ""], on: on, sub: on ? usedText(a["lastUsed"]?.string) : offline(true))
+      .accessibilityIdentifier("agent.extra.\(xid)")
     }
   }
   /// t1245 (decision 115 U22): one row of the mainnet list (so rows can be laid out in glass cards with hairlines between them).
@@ -853,15 +866,16 @@ struct AgentsTab: View {
       if s.isMainnet {
         let museOn = s.muse.connected
         let cards = AgentCard.mainnet.map { ($0, $0.connected(in: s)) }
-        let extra = others.filter { !AgentCard.known($0) }
+        let extra = AgentsSiriRows.extraAgents(others, isKnown: { AgentCard.known($0) }, id: { $0["id"]?.string }, kind: { $0["kind"]?.string })
         let extraOn = extra.filter { $0["connected"]?.bool ?? false }, extraOff = extra.filter { !($0["connected"]?.bool ?? false) }
-        let onRows: [Row] = (museOn ? [.muse(true)] : []) + cards.filter { $0.1 }.map { .card($0.0, true) } + extraOn.map { .extra($0) } + (siriOn ? [.siri] : [])
+        let siriConnected = s.liveAgents.contains { AgentsSiriRows.serverSiriConnected(id: $0["id"]?.string, kind: $0["kind"]?.string, connected: $0["connected"]?.bool ?? false, revoked: $0["revoked"]?.bool ?? false) }
+        let onRows: [Row] = (museOn ? [.muse(true)] : []) + cards.filter { $0.1 }.map { .card($0.0, true) } + extraOn.map { .extra($0) } + (siriConnected ? [.siri] : [])
         let offRows: [Row] = (museOn ? [] : [.muse(false)]) + cards.filter { !$0.1 }.map { .card($0.0, false) } + extraOff.map { .extra($0) }
         ScrollView {
           VStack(alignment: .leading, spacing: KP.Space.sectionGap) {
             if !onRows.isEmpty { block(L("已连接"), onRows) }
             if !offRows.isEmpty { block(L("未连接"), offRows) }
-            block(L("其他 AI"), (siriOn ? [] : [.siri]) + [.copyMcp])
+            block(L("其他 AI"), (siriConnected ? [] : [.siri]) + [.copyMcp])
           }.padding(.horizontal, KP.Space.page).padding(.top, KP.Space.xs).padding(.bottom, 132)
         }
         .background(MockBG()).refreshable { await m.refresh() }
@@ -1319,6 +1333,11 @@ struct AddressQR: View {
 extension Optional where Wrapped == String { var orEmpty: String { self ?? "" } }
 
 /// t1073/t1074: first connect with no explicit AI save opens the existing limits page. A saved row launches as before.
+/// decision 268: switch for the decision 266 Siri behaviour change. Default OFF = the shipped behaviour (toast, setup not opened).
+enum AIConnectFlags {
+  static var openSetupWhenReadFails = ProcessInfo.processInfo.arguments.contains("-kpOpenSetupWhenReadFails")
+}
+
 enum AIConnect: Hashable {
   case siri, muse, card(String)
   /// t1245 (decision 115 U23): the AI's name for the "set the limit first, then we continue connecting <name>" notice.
@@ -1397,6 +1416,8 @@ enum AIConnect: Hashable {
       if m.stateMayBeStale {
         Task { @MainActor in
           guard await m.ensurePhoneSession(reason: T("读取最新的钱包状态", "Load your latest wallet state")) else {
+            // decision 268: the decision 266 change (open the AI limits setup instead of the toast) is OFF until the owner approves it (owner skipped the question).
+            if AIConnectFlags.openSetupWhenReadFails { pending.wrappedValue = target; present.wrappedValue = true; return }
             m.toast = T("还没读到最新的钱包状态，这次没有打开设置。请再点一次。", "Couldn't load your latest wallet state, so setup wasn't opened. Tap again."); return }
           if needsChoice(m) { pending.wrappedValue = target; present.wrappedValue = true } else { target.launch(m) }
         }

@@ -4,7 +4,7 @@
 // Payee and amount come ONLY from parsed protocol data (detector). The adapter enforces per-payment caps on the AMOUNT and
 // daily / term caps on amount + fees. Users bear all gas: networkFee = actual gas cost quoted here (no markup) <= owner max;
 // this engine mirrors the adapter's routing so agents get a precise "why not" before anything is sent.
-import {randomBytes} from 'node:crypto';import {guardFetch,readCapped} from './ssrf.mjs';import {scrubUrls} from './store.mjs';
+import {randomBytes} from 'node:crypto';import {guardFetch,readCapped} from './ssrf.mjs';import {classifyMerchantResponse,headerContentType,isNetworkFetchError,isRedirectRefusedError,notPurchasedResult,paymentAttemptUnconfirmed,reclassifyCachedPaidFetch,stampPurchaseFlag} from './page-response.mjs';import {scrubUrls} from './store.mjs';
 /* t1278 S6: an error text that reaches an answer or a stored record: URLs (RPC / bundler keys) and token=... removed, length bounded */
 const errText=(e,n=160)=>scrubUrls(e?.shortMessage??e?.message??e).slice(0,n);
 // t796 L3: every merchant request goes through the SSRF guard (public https hosts only, no redirects). Injected test fetch skips DNS.
@@ -368,6 +368,10 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
       if(ok===false)return {state:'rejected',reason:'permission_not_valid',detail:'the owner permission for this adapter is revoked, expired or not approved; nothing was sent'};}
     const r=await route(n,nowS);if(r.reason)return {state:'rejected',reason:r.reason};
     if(!ownerApproval&&r.inline)ownerApproval={signature:r.inline};   // t1250 V5.5: the stored kind-6 KPTR selects the inline-trust route on chain
+    /* KIP-PQA decision 286: while the owner moves Face ID to a new phone, a payment that carries a phone-seat signature (kind 4 / 5 / 6) is not sent:
+       retry_later, nothing claimed, the Idempotency-Key row is freed (transient) and the AI retries with the same key (0A#7 unchanged). */
+    if(typeof cfg.keyChangeHold==='function'&&withdrawalId===undefined){let h=null;try{h=await cfg.keyChangeHold({needsPhoneSig:!!r.inline||!!n.signedOrder?.grant||!!ownerApproval?.signature,idempotencyKey:intentId??null,payee:n.payee,amount:n.amount,agentId});}catch{h={state:'retry_later',reason:'key_change_check_failed',nothingPaid:true,retryAfterSec:30}}
+      if(h)return h;}
     if(n.mode==='signed'&&agentId!=='owner'&&withdrawalId===undefined&&r.tier!=='trusted')return {state:'rejected',reason:'SIGNER_NOT_OWNER_APPROVED',detail:'only merchant signers the owner approved can be paid by the AI'};
     // gateway-enforced owner rules (NOT on chain; bound if this host is compromised = the on-chain caps): joint trust list with the
     // owner-set unrecognized caps, owner-approved withdrawals to the registered address only, and quarantined deposits never spendable
@@ -412,7 +416,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
        pending holds, and this payment's provisional order row + one-off allowance use are written in that same transaction. */
     const guarded=agentId!=='owner'&&!withdrawalId&&!ownerAskOk;
     /* t1281: the authoritative re-check counts this payment as amount + fee + the network fee quoted above */
-    const hooks=guarded?{check:()=>dupInTx(n,key)??recheckInTx({amount:n.amount,agentId,scope:{chainId:n.chainId,token:n.token},ctx,networkFee}),after:()=>claimOrderInTx(key,{agentId,n,ctx})}:{};
+    const hooks=guarded?{check:()=>dupInTx(n,key,ctx)??recheckInTx({amount:n.amount,agentId,scope:{chainId:n.chainId,token:n.token},ctx,networkFee}),after:()=>claimOrderInTx(key,{agentId,n,ctx})}:{};
     let claim;try{claim=termLimit!=null?ledger.claimWithin(key,n,intentId,agentId,termLimit,{...hooks,cost:costIn(n.amount,networkFee)}):ledger.claim(key,n,intentId,agentId,hooks);}
     catch(e){if(e?.message!=='one_off_already_used')throw e;/* t1279 R9: the one-time allowance was used by a concurrent payment; the claim rolled back */
       return {state:'rejected',reason:'MANDATE_ALREADY_USED',nothingPaid:true,detail:'another payment used this one-time allowance first; nothing was sent',fix:'Nothing was paid. Ask the owner again (kipurse_buy / kipurse_request_trust).',say_to_user:'没有付款：这次的一次性批准已经被另一笔付款用掉了。/ Not paid: this one-time approval was already used by another payment.'};}
@@ -543,7 +547,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     return {state:'rejected',reason:'DAILY_OPERATIONS_USED_UP',decision:'wait',nothingPaid:true,retryable:true,retryAfter:at,opsPerDayCount:e.cap??null,opsUsedTodayCount:e.used??null,
       fix:`Nothing was paid. This wallet's on-chain operations for today (${e.cap??'?'}) are used up. They reset automatically at 00:00 UTC${ct?` (${ct})`:''}; then retry the same order with a NEW Idempotency-Key (it is still paid only once), or the owner can raise the daily number in the Kipurse app (Wallet safety floor). Do not switch networks or wallets.`,
       say_to_user:`没有付款，钱也没少：今天这个钱包的链上操作次数（${e.cap??'?'} 次）用完了，这是保护手续费的安全设置。UTC 0 点会自动恢复${ct?`（${ct}）`:''}，到时我再付；你也可以在启付 App「钱包安全底线」里调高次数。/ Nothing was paid and no money moved: this wallet's on-chain operations for today (${e.cap??'?'}) are used up (a safety setting that protects your network fees). They reset automatically at 00:00 UTC${ct?` (${ct})`:''} and I can pay then; you can also raise the daily number in Kipurse (Wallet safety floor).`};}
-  async function withIdem(idemKey,agentId,request,fn){
+  async function withIdem(idemKey,agentId,request,fn,onReplay){
     if(!idemKey||!/^[A-Za-z0-9._:-]{8,128}$/.test(idemKey))return {state:'rejected',reason:'idempotency_key_required'};
     const b=ledger.idempotencyBegin(idemKey,agentId,request);
     if(b.status==='conflict')return {state:'rejected',reason:'idempotency_key_reused_with_different_request'};
@@ -551,6 +555,12 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
       /* t1264: a stored "unknown" (sent, not confirmed) is re-read from the ledger + chain, so the same key reports the settled result */
       if(rp&&rp.state==='unknown'&&rp.purchaseKey){try{await reconcileSubmitted({keys:[rp.purchaseKey]});}catch{}const v=settledView(rp.purchaseKey);
         if(v&&v.state!=='unknown'){const out={...rp,...v};delete out.detail;delete out.retryAfterSec;if(v.state!=='unknown')ledger.idempotencyEnd(idemKey,rp.purchaseKey,out);return out;}}
+      /* t1490 G0b: optional onReplay (paidFetch only) reclassifies a stale no_payment_needed cache, or bypasses it and refetches (nothing was paid). */
+      if(rp&&typeof onReplay==='function'){const x=onReplay(rp);if(x?.action==='replace'&&x.result){ledger.idempotencyEnd(idemKey,x.result.purchaseKey??rp?.purchaseKey,x.result);return x.result;}
+        if(x?.action==='bypass'){/* t1490 G0c: mark this key in-progress so a concurrent replay does not also refetch. Funds stay protected by the ledger claim + on-chain purchase key. */
+          try{ledger.db.prepare('UPDATE idempotency SET response=NULL WHERE idem_key=?').run(idemKey);}catch{}
+          let out;try{out=await fn();}catch(e){try{ledger.db.prepare('DELETE FROM idempotency WHERE idem_key=? AND response IS NULL').run(idemKey);}catch{}throw e;}const transient=out&&typeof out==='object'&&!out.txHash&&out.nothingPaid!==false&&(out.state==='retry_later'||(out.decision==='wait'&&out.retryable===true&&out.nothingPaid===true));
+          if(transient){try{ledger.db.prepare('DELETE FROM idempotency WHERE idem_key=? AND response IS NULL').run(idemKey);}catch{}return out;}ledger.idempotencyEnd(idemKey,out?.purchaseKey,out);return out;}}
       return rp??{state:'in_progress',reason:'same request still running'};}
     /* t1264: fn throwing must not leave this key "in progress" forever: the row (no answer yet) is removed and the error passes on. The purchase
        itself stays protected by the ledger claim + the on-chain purchase key; a retry with the same key re-runs and is answered by them. */
@@ -627,8 +637,13 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
      so two simultaneous copies never both pass. Not for x402 pay-per-call (repeated equal amounts are normal) or merchant-signed orders. The
      AI's allowSameAmount never skips it; the owner's own payments and an owner-approved ask are not guarded. */
   const DUP_WINDOW_MS=()=>1000*Number(cfg.duplicateWindowSec??600);
-  function dupInTx(n,key){if(n?.mode!=='direct'||!n.payee||typeof n.amount!=='bigint')return null;
-    const d=ledger.db.prepare(`SELECT purchase_key,state FROM purchases WHERE lower(payee)=lower(?) AND amount=? AND purchase_key<>? AND created_at>=? AND state IN ('claimed','submitted','prepared','paid') LIMIT 1`).get(n.payee,n.amount.toString(),key,Date.now()-DUP_WINDOW_MS());
+  /* t1512 M4 (decision 223): also an x402 (eip3009) object the AI handed in itself (ctx.aiObject; paidFetch's own server-fetched 402 stays exempt:
+     pay-per-call repeats equal amounts), and amounts within max(min(<0.01 USDC, 10%), 0.1%) count as the same, so changing the amount by 0.000001 no
+     longer gets around the guard. Still a hold for the owner (askOwnerEligible), never a silent payment. */
+  const DUP_TOL=a=>{const small=a/10n<9999n?a/10n:9999n,big=a/1000n;return big>small?big:small;};   // t1512 r2 (grok #62): max(min(<1 cent, 10%), 0.1%): $0.003 then $0.012 is not a duplicate
+  function dupInTx(n,key,ctx){if(!(n?.mode==='direct'||(n?.mode==='eip3009'&&ctx?.aiObject===true))||!n.payee||typeof n.amount!=='bigint')return null;
+    const tol=DUP_TOL(n.amount),lo=n.amount>tol?n.amount-tol:0n,hi=n.amount+tol;
+    const d=ledger.db.prepare(`SELECT purchase_key,state FROM purchases WHERE lower(payee)=lower(?) AND CAST(amount AS INTEGER) BETWEEN ? AND ? AND purchase_key<>? AND created_at>=? AND state IN ('claimed','submitted','prepared','paid') LIMIT 1`).get(n.payee,lo,hi,key,Date.now()-DUP_WINDOW_MS());   // bigint binds as INTEGER (a text bind would never compare equal to CAST(... AS INTEGER))
     if(!d)return null;
     return {state:'rejected',reason:'POSSIBLE_DUPLICATE_PURCHASE',nothingPaid:true,askOwnerEligible:true,payee:n.payee,amountAtomic:n.amount.toString(),existing:{purchaseKey:d.purchase_key,state:d.state},
       detail:'the same amount to the same payee was already started or paid in the last 10 minutes under another order; nothing was sent',
@@ -776,22 +791,18 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     if(n&&n.ok!==false&&n.mode==='eip3009'&&n.payee){const host=undefined;/* t1280 M1 (decision 140): this 402 object came from the AI's own JSON; its resource URL is not a site the server visited, so it never matches a host-scoped allowance (paidFetch uses the URL the server fetched) */
       const sc={chainId:n.chainId,token:n.token};const g=await gate({payee:n.payee,amount,agentId:o.agentId,source:o.addressSource,mode:'x402',purpose,host,scope:sc});if(g.reject){const {guardRefusal,...rj}=g.reject;return rj;}
       const tier=g.tier??'x402';const ord=g.mandate?{...(order??{}),purpose:MD.classifyCategory({purpose:o.purpose,item:order?.item,merchant:order?.merchant,host}),mandateId:g.mandate.id}:order;
-      const ctx={tier,payee:n.payee,host,purpose,status:g.v?.status??null,order:ord,source:o.addressSource,mandate:g.mandate?{id:g.mandate.id,kind:g.mandate.kind}:null};
+      const ctx={tier,payee:n.payee,host,purpose,status:g.v?.status??null,order:ord,source:o.addressSource,mandate:g.mandate?{id:g.mandate.id,kind:g.mandate.kind}:null,aiObject:true/* t1512 M4 */};
       const r=await payInner({...o,allowance:g.tier==='mandate',[CTX]:ctx});recordOrder(r,{agentId:o.agentId,payee:n.payee,amount,tier,status:ctx.status,order:ord,source:o.addressSource});settleUse(ctx,r);
       return r&&typeof r==='object'&&!Array.isArray(r)?{...r,...(g.extra??{}),order_recorded:!!r.purchaseKey}:r;}
     if(!n||n?.ok===false||n?.mode!=='direct'||!n.payee){const r=await payInner(o);recordOrder(r,{agentId:o.agentId,payee:n?.payee,amount,tier:null,status:null,order,source:o.addressSource});
       return r&&typeof r==='object'&&!Array.isArray(r)?{...r,order_recorded:!!r.purchaseKey}:r;}
-    // ESCROW (testnet/fork only until the owner approves mainnet): a payment INTO the owner's escrow is gated on the MERCHANT it is for
-    // (new-payee Face ID, scam list, sanctions, single limit); the escrow address itself must be on the owner's trust list on chain.
-    const esc=!!cfg.escrow?.address&&lc(n.payee)===lc(cfg.escrow.address);
-    if(esc&&!/^0x[0-9a-fA-F]{40}$/.test(String(o.escrowFor??'')))return {state:'rejected',reason:'escrow_needs_merchant',nothingPaid:true,detail:'escrow payments must name the merchant (escrowFor)'};
-    if(!esc&&o.escrowFor!==undefined)return {state:'rejected',reason:'escrowFor_without_escrow',nothingPaid:true};
-    const gp=esc?getAddress(lc(o.escrowFor)):n.payee;if(esc){const sx=await sanctioned(gp);if(sx)return sx;if(lc(gp)===lc(p.account)||lc(gp)===lc(cfg.escrow.address))return {state:'rejected',reason:'escrow_bad_merchant',nothingPaid:true};}
+    // t1424 (decision 202): escrow contract/module removed; leftover escrowFor is refused and nothing is paid.
+    if(o.escrowFor!==undefined)return {state:'rejected',reason:'escrow_removed',nothingPaid:true};
+    const gp=n.payee;
     const g=await gate({payee:gp,amount,agentId:o.agentId,source:o.addressSource,mode:'direct',purpose,scope:{chainId:n.chainId,token:n.token}});if(g.reject){const {guardRefusal,...rj}=g.reject;return rj;}
-    if(esc&&g.tier==='owner_direct')return {state:'rejected',reason:'escrow_merchant_needs_owner_approval',nothingPaid:true};
     const nm=nameOf(n.payee)??(cleanName(order?.merchant??o.payeeName)||null);if(order?.merchant)setName(n.payee,order.merchant,'order');
     if(g.tier==='mandate'&&!g.hold){const ord={...(order??{}),purpose:MD.classifyCategory({purpose:o.purpose,item:order?.item,merchant:order?.merchant,host:order?.host}),mandateId:g.mandate.id};
-      const ctx={tier:'mandate',payee:gp/* the payee the allowance was matched on (escrow: the merchant) */,purpose,status:g.v.status,order:ord,source:o.addressSource,mandate:{id:g.mandate.id,kind:g.mandate.kind}};/* t1278 S4 */
+      const ctx={tier:'mandate',payee:gp/* the payee the allowance was matched on */,purpose,status:g.v.status,order:ord,source:o.addressSource,mandate:{id:g.mandate.id,kind:g.mandate.kind}};/* t1278 S4 */
       const r=await payInner({...o,allowance:true,[CTX]:ctx});recordOrder(r,{agentId:o.agentId,payee:n.payee,amount,tier:'mandate',status:g.v.status,order:ord,source:o.addressSource});
       settleUse(ctx,r);
       return r&&typeof r==='object'?{...r,...g.extra,payee_name:nm,payeeVerified:g.v.verified,order_recorded:!!r.purchaseKey,say_to_user:r.say_to_user??(r.state==='paid'?`已付 ${fmtU(amount)} USDC 给 ${nm??'收款方'}（在你设的 AI 付款上限内）。/ Paid ${fmtU(amount)} USDC to ${nm??'the payee'} (within your AI payment limit).`:undefined)}:r;}
@@ -1130,9 +1141,15 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     if(!kk||DROP_HDR.test(kk)||!/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/.test(kk)||v===undefined||v===null||typeof v==='object')continue;const vv=String(v);if(/[\r\n\0]/.test(vv)||vv.length>4096)continue;out[kk]=vv;}return out;};
   const paidFetchInner=({agentId=agentDefault,intentId,repeatKey,url,method='GET',headers:hdr0={},body,idempotencyKey,maxAmount,ownerApproval,addressSource,purpose})=>withIdem(idempotencyKey,agentId,{op:'fetch',v:5,intentId,repeatKey,url,method,body,maxAmount},async()=>{
     const fetchImpl=mfetch(cfg);const headers=cleanHeaders(hdr0);
-    let first;try{first=await fetchImpl(url,{method,headers,body});}catch(e){if(e?.code==='ssrf_blocked')return {state:'rejected',reason:'url_not_allowed',nothingPaid:true,detail:'only public https URLs can be paid for (no private, local or redirecting hosts)'};throw e;}
+    let first;try{first=await fetchImpl(url,{method,headers,body});}catch(e){
+      if(e?.code==='ssrf_blocked')return {state:'rejected',reason:'url_not_allowed',nothingPaid:true,detail:'only public https URLs can be paid for (no private, local or redirecting hosts)'};
+      if(isRedirectRefusedError(e))return notPurchasedResult({state:'redirect_not_followed',reason:'redirect_not_followed',status:null});
+      if(isNetworkFetchError(e))return notPurchasedResult({state:'fetch_not_payable',reason:'network_error',status:null});
+      throw e;}
     /* t1278 S5: bodies are read with a 256 KB cap (after decompression); an oversize 402 body is refused, nothing paid */
-    if(first.status!==402)return {state:'no_payment_needed',status:first.status,body:(await readCapped(first)).text.slice(0,20000)};
+    /* t1490 G0 / G0b / decision 219: a non-402 HTML page, redirect, 4xx/5xx or checkout JSON is not a delivered resource. */
+    if(first.status!==402){const body=(await readCapped(first)).text.slice(0,20000);const ct=headerContentType(first.headers);
+      return classifyMerchantResponse({status:first.status,contentType:ct,body,headers:first.headers});}
     const fb=await readCapped(first);if(fb.truncated)return {state:'rejected',reason:'x402_response_too_large',nothingPaid:true};const text=fb.text;let parsed;try{parsed=JSON.parse(text);}catch{}
     const n=detect({status:402,headers:first.headers,body:parsed??text,url},{chains:[cfg.chainId]});
     if(!n.ok)return {state:'rejected',reason:n.code,detail:n.detail};
@@ -1150,12 +1167,13 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
       return {state:'in_progress',purchaseKey:r.purchaseKey,paidBy:r.paidBy};}
     if(r.state!=='prepared')return r;
     if(agentId!=='owner'&&isPaused())return pausedHold(r);   /* t1278 C2: paused while the reservation was prepared -> never sent to the merchant */
-    let second;for(let attempt=0;attempt<3;attempt++){
+    let second;try{for(let attempt=0;attempt<3;attempt++){
       second=await fetchImpl(url,{method,headers:{...headers,[r.paymentHeader.name]:r.paymentHeader.value},body});
-      if(second.status!==402||attempt===2)break;await readCapped(second);await new Promise(z=>setTimeout(z,cfg.retryDelayMs??4000));}
+      if(second.status!==402||attempt===2)break;await readCapped(second);await new Promise(z=>setTimeout(z,cfg.retryDelayMs??4000));}}
+    catch(e){return paymentAttemptUnconfirmed({purchaseKey:r.purchaseKey,reason:isRedirectRefusedError(e)?'merchant_redirect_after_prepare':'merchant_unreachable_after_prepare'});}
     const resp=second.headers.get('PAYMENT-RESPONSE')??second.headers.get('X-PAYMENT-RESPONSE');
     let settlement;try{settlement=resp?JSON.parse(Buffer.from(resp,'base64').toString()):undefined;}catch{}
-    const out={state:second.ok?'paid':'payment_not_accepted',status:second.status,purchaseKey:r.purchaseKey,prepareTx:r.txHash,auth:r.auth,digest:r.digest,settlement,
+    const out={state:second.ok?'paid':'payment_not_accepted',purchased:second.ok?true:'unknown',nothingPaid:second.ok?false:undefined,status:second.status,purchaseKey:r.purchaseKey,prepareTx:r.txHash,auth:r.auth,digest:r.digest,settlement,
       amount:n.amount.toString(),fee:r.fee,networkFee:r.networkFee,gasRecovery:r.gasRecovery,total:(n.amount+BigInt(r.fee??0)+BigInt(r.networkFee??0)).toString(),body:(await readCapped(second)).text.slice(0,20000)};
     ledger.update(r.purchaseKey,agentId,second.ok?{state:'paid',settle_tx:settlement?.transaction??null,result:{...out,vault:r.vault,digest:r.digest}}:{state:'prepared',result:{...r,merchantResponse:out}});
     // ONE sponsored tx per x402 payment: no inline markSettled. Fees wait in the adapter until settleRoutine closes reservations in a batch.
@@ -1165,7 +1183,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     // gas permits stay refused until the settled reservation leaves its cached reserve. Never blocks or changes this answer.
     if(second.ok&&typeof cfg.afterX402Settled==='function')pendingClose.push(Promise.resolve().then(()=>cfg.afterX402Settled({digest:r.digest,auth:r.auth,vault:r.vault})).catch(()=>{}));
     return out;
-  });
+  },rp=>reclassifyCachedPaidFetch(rp));
 
   /** Sub-threshold x402 exact payment from the daily float: a session-key voucher, no tx of ours. null = use the normal path. */
   async function floatFetch(n,{agentId,intentId,repeatKey,url,method,headers,body,fetchImpl,maxAmount}){
@@ -1184,9 +1202,10 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     ledger.setMeta(key,agentId,{merchantId:directory(n)?.id??r.merchant??undefined,tier:'float'});
     const header=x402Header(n,v.signature,v.auth);
     ledger.update(key,agentId,{state:'prepared',result:{float:true,auth:v.auth,fee:v.fee,networkFee:'0'}});
-    const second=await fetchImpl(url,{method,headers:{...headers,[header.name]:header.value},body});
+    let second;try{second=await fetchImpl(url,{method,headers:{...headers,[header.name]:header.value},body});}
+    catch(e){return paymentAttemptUnconfirmed({purchaseKey:key,reason:isRedirectRefusedError(e)?'merchant_redirect_after_prepare':'merchant_unreachable_after_prepare'});}
     const resp=second.headers.get('PAYMENT-RESPONSE')??second.headers.get('X-PAYMENT-RESPONSE');let settlement;try{settlement=resp?JSON.parse(Buffer.from(resp,'base64').toString()):undefined;}catch{}
-    const out={state:second.ok?'paid':'payment_not_accepted',via:'float',status:second.status,purchaseKey:key,auth:v.auth,settlement,amount:n.amount.toString(),fee:v.fee,networkFee:'0',
+    const out={state:second.ok?'paid':'payment_not_accepted',purchased:second.ok?true:'unknown',nothingPaid:second.ok?false:undefined,via:'float',status:second.status,purchaseKey:key,auth:v.auth,settlement,amount:n.amount.toString(),fee:v.fee,networkFee:'0',
       total:(n.amount+BigInt(v.fee)).toString(),note:v.note,body:(await readCapped(second)).text.slice(0,20000)};
     ledger.update(key,agentId,second.ok?{state:'paid',settle_tx:settlement?.transaction??null,result:{float:true,auth:v.auth,fee:v.fee,networkFee:'0',settlement}}:{state:'prepared',result:{float:true,auth:v.auth,merchantResponse:out.status}});
     float.markVoucher(v.auth.nonce,second.ok?'settled':'signed');

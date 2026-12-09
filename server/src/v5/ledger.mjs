@@ -33,27 +33,37 @@ export function withBalances(rows,current){const bal={wallet:BigInt(current.wall
   for(let i=out.length-1;i>=0;i--){const r=out[i];if(!(r.account in bal)){r.balance=null;continue;}r.balance=bal[r.account].toString();bal[r.account]-=BigInt(r.delta);}
   return {rows:out,opening:{wallet:bal.wallet.toString(),vault:bal.vault.toString()}};}
 /** Incremental scanner. pub: viem public client. Adapts the log range to what the RPC allows. */
-export function createLedger({pub,token,wallet,vault,paymasters,names,owner=null,ownerPaymasters=[],feeTo=null/* t1138 (decision 70): was dropped, so t1129 fee rows never reached the app */,fromBlock,file,minIntervalMs=30000,now=()=>Date.now(),index=null/* t1405 (decision 190): shared createTransferIndex; null = legacy per-wallet scan */}){
+const FAIL_BACKOFF_MS=30000;   // t1584 decision 290 (3)b: cap of the back-off after a failed scan
+export function createLedger({pub,token,wallet,vault,paymasters,names,owner=null,ownerPaymasters=[],feeTo=null/* t1138 (decision 70): was dropped, so t1129 fee rows never reached the app */,fromBlock,file,minIntervalMs=30000,now=()=>Date.now(),index=null,maxWindows=25,maxSpan=10000n/* t1585 decision 293: per-scan window budget + window cap *//* t1405 (decision 190): shared createTransferIndex; null = legacy per-wallet scan */}){
   let cache={next:Number(fromBlock),transfers:[]};try{const j=JSON.parse(fs.readFileSync(file,'utf8'));if(j.wallet===lc(wallet)&&j.from===Number(fromBlock)&&(j.owner??null)===(owner?lc(owner):null))cache=j;}catch{}
-  cache.transfers=(cache.transfers??[]).map(x=>({...x,value:BigInt(x.value)}));let last=0,busy=null,span=2000n;const tcache=new Map();
+  cache.transfers=(cache.transfers??[]).map(x=>({...x,value:BigInt(x.value)}));let last=0,busy=null,span=2000n;let complete=false;/* t1585 Claude #187 (decision 132): true only after a scan that reached the head it started from */const tcache=new Map();
   const save=()=>{try{fs.writeFileSync(file+'.tmp',JSON.stringify({...cache,wallet:lc(wallet),owner:owner?lc(owner):null,from:Number(fromBlock),transfers:cache.transfers.map(x=>({...x,value:x.value.toString()}))}));fs.renameSync(file+'.tmp',file);}catch{}};
   const IA=[wallet,vault,owner].filter(Boolean);
   if(index){cache={next:index.scannedTo(IA)+1,transfers:index.transfersFor(IA,fromBlock)};}/* t1405: rows show right after a restart, before any scan */
-  async function scanIndexed(){const fresh=index.track(IA,fromBlock)>0||index.scannedTo(IA)<Number(fromBlock);await index.refresh({force:fresh});
-    cache={next:index.scannedTo(IA)+1,transfers:index.transfersFor(IA,fromBlock)};}
-  async function scan(){if(index)return scanIndexed();const head=Number(await pub.getBlockNumber());const A=[getAddress(wallet),getAddress(vault),...(owner?[getAddress(owner)]:[])];
-    while(cache.next<=head){const to=Math.min(head,cache.next+Number(span)-1);let logs=[];
+  async function scanIndexed(force=false){const fresh=index.track(IA,fromBlock)>0||index.scannedTo(IA)<Number(fromBlock);await index.refresh({force:fresh||force});
+    if(force)await index.refresh({force:true});   // decision 275: a scan already running may have started before the new block; run once more
+    cache={next:index.scannedTo(IA)+1,transfers:index.transfersFor(IA,fromBlock)};
+    complete=false;if(index.failed?.(IA))throw Object.assign(Error('index: this wallet could not be read'),{code:'index_address_failed'});complete=true;/* t1412: rows so far are kept; the wallet reports "can't read right now" like the legacy scan */}
+  async function scan(force=false){if(index)return scanIndexed(force);const head=Number(await pub.getBlockNumber());const A=[getAddress(wallet),getAddress(vault),...(owner?[getAddress(owner)]:[])];
+    /* t1585 decision 293 (KIP-52): a wallet far behind the head (a long-dormant production wallet: ~14.8M blocks) used to burst thousands of getLogs per refresh until the
+       node throttled, then fail the whole scan and never save (progress only in memory, lost on restart). Now at most maxWindows windows per scan
+       (the next refresh continues; not a failure) and every window is saved. A wallet at the head needs one window, so nothing changes for it. */
+    let windows=0;
+    while(cache.next<=head){if(windows>=maxWindows)break;windows++;const to=Math.min(head,cache.next+Number(span)-1);let logs=[];
       try{for(const side of ['from','to'])logs.push(...await pub.getLogs({address:token,event:T,args:{[side]:A},fromBlock:BigInt(cache.next),toBlock:BigInt(to)}));}
-      catch(e){if(span>50n){span/=2n;continue;}throw e;}
+      catch(e){if(span>50n&&to-cache.next+1>50){span/=2n;continue;}throw e;}/* t1584 decision 290 (3)b: a range already <= 50 blocks (at the head) is not retried smaller: the next refresh retries it */
       const seen=new Set(cache.transfers.map(x=>x.tx+':'+x.li));
       for(const l of logs){const k=l.transactionHash+':'+l.logIndex;if(seen.has(k))continue;seen.add(k);const bn=Number(l.blockNumber);
         if(!tcache.has(bn))tcache.set(bn,Number((await pub.getBlock({blockNumber:l.blockNumber})).timestamp));
         cache.transfers.push({tx:l.transactionHash,block:bn,t:tcache.get(bn),li:l.logIndex,from:l.args.from,to:l.args.to,value:l.args.value});}
-      cache.next=to+1;if(span<2000n)span*=2n;/* t1129: grow back after a temporary RPC limit, so the ledger catches up */}
-    save();}
-  async function refresh(){if(now()-last<minIntervalMs)return;if(busy)return busy;busy=scan().then(()=>{last=now();}).finally(()=>{busy=null;});return busy;}
+      cache.next=to+1;save();if(span<BigInt(maxSpan))span=span*2n>BigInt(maxSpan)?BigInt(maxSpan):span*2n;/* t1129: grow back after a temporary RPC limit, so the ledger catches up */}
+    complete=cache.next>head;save();}
+  // decision 275 (owner t1567: a completed purchase shows in records right after chain confirmation): refresh({force:true}) skips the
+  // 30 s throttle; if a scan is running it waits for it and scans once more (that scan may have started before the new block).
+  async function refresh({force=false}={}){if(!force&&now()-last<minIntervalMs)return;if(busy){if(!force)return busy;try{await busy;}catch{}if(busy)return busy;}
+    busy=scan(force).then(()=>{last=now();},e=>{complete=false;last=now()-Math.max(0,minIntervalMs-FAIL_BACKOFF_MS);throw e;}/* t1584 decision 290 (3)b: a failed scan waits min(throttle, 30 s) before a plain refresh retries (no rescan on every read); force still scans at once (decision 275) */).finally(()=>{busy=null;});return busy;}
   /** Rows newest first, with balances; current = {wallet,vault} atomic balances right now. */
   function view(current,{limit=200}={}){const {rows,opening}=withBalances(classify(cache.transfers,{wallet,vault,paymasters,names,owner,ownerPaymasters,feeTo}),current);return {rows:rows.reverse().slice(0,limit),opening,fromBlock:Number(fromBlock),scannedTo:cache.next-1};}
   // delete-everything: drop the local cache (it only mirrors public on-chain transfers and is rebuilt from the chain on demand).
-  function forget(){cache={next:Number(fromBlock),transfers:[]};if(index){try{index.forget(IA);}catch{}}if(file){try{fs.rmSync(file,{force:true});fs.rmSync(file+'.tmp',{force:true});}catch{}}}
-  return {refresh,view,forget};}
+  function forget(){cache={next:Number(fromBlock),transfers:[]};complete=false;if(index){try{index.forget(IA);}catch{}}if(file){try{fs.rmSync(file,{force:true});fs.rmSync(file+'.tmp',{force:true});}catch{}}}
+  return {refresh,view,forget,transfers:()=>cache.transfers.map(x=>({...x})),scannedTo:()=>cache.next-1,complete:()=>complete};}   // decision 266: read-only copy for the moved-wallet lineage

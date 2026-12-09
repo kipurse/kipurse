@@ -395,6 +395,13 @@ test('t1150 matrix (t1138 + t1148 dup cases): phone approver V3: new user, Siri 
      step('ASK','the AI reads the result: approval status paid; same key again -> paid answer, no second payment',st.out?.state==='paid'&&r3.out?.state==='paid'&&(await bal(X))===3_000_000n,{status:st.out?.state,retry:r3.out?.state});}
     {const d2=await approveAsk(id,'trust');step('ASK','double approval -> already handled, paid exactly once',(d2.prep?.status===409||d2.ap?.status===409)&&(await bal(X))===3_000_000n,{prep:d2.prep?.status,ap:d2.ap?.status});}
     {const n=await buyA({to:X,amount:'1',idempotencyKey:'ask-x2-'+tag});aiOut('mcp','ASK.trustedNext (kipurse_buy)',n.out);step('ASK','trusted payee: next 1 USDC (inside the AI limits) is paid automatically, no question',n.out?.state==='paid'&&(await bal(X))===4_000_000n,{state:n.out?.state,reason:n.out?.reason});}
+    /* KIP-PQA decision 286 key-change leg (suite of this matrix tenant has stored trusts only): the key-change endpoints are owner-session only,
+       nothing is held when no change is open, and the trusted payee keeps being paid automatically. The full V5.5 / v5.5s key change
+       (re-sign, hold, setKey, paid once, never extended / revived) is test/kip49-keyseat/kip-pqa-keychange-v55s-fork.e2e.mjs. */
+    {const k0=await call(U2.pre+'/phone/keychange/begin',{method:'POST',body:{x:'0x01',y:'0x02'}});const k1=await call(U2.pre+'/phone/keychange/begin',{method:'POST',headers:{authorization:'Bearer '+tok},body:{x:'0x01',y:'0x02'}});
+     const k2=await call(U2.pre+'/phone/keychange/status',{headers:U2.H});const n2=await buyA({to:X,amount:'0.5',idempotencyKey:'ask-x3-'+tag});
+     step('KEY','key change: no session / AI token -> 401 (only the owner phone can open one); this suite has nothing to re-sign (404); the trusted payee is still paid automatically, nothing held',
+       k0.status===401&&k1.status===401&&k2.status===404&&n2.out?.state==='paid'&&(await bal(X))===4_500_000n,{k0:k0.status,k1:k1.status,k2:k2.status,state:n2.out?.state,reason:n2.out?.reason});}
     // 4) [zh] -> paid once, NOT trusted: the next payment asks again
     {const Y=privateKeyToAccount(generatePrivateKey()).address;const y=await buyA({to:Y,amount:'3',idempotencyKey:'ask-y-'+tag});const o=y.out?.approvalId?await approveAsk(y.out.approvalId,'once'):{};fx('ASK.once',{ask:y.out,ap:o.ap?.j});
      step('ASK','只付这一次 -> paid 3 USDC once, not added to the trust list',y.out?.decision==='ask_owner'&&o.ap?.status===200&&o.ap?.j?.state==='paid'&&o.ap?.j?.trust===null&&(await bal(Y))===3_000_000n,{ask:y.out?.state,ap:o.ap?.status,state:o.ap?.j?.state});

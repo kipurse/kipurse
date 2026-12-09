@@ -24,4 +24,21 @@ test('status endpoint (old refs, 7-day records): unknown/bad ref refused; own re
   resp={transactions:[]};bal=19880000n;assert.equal((await o.check(W,s.ref))[1].verified,'wallet_balance');
   resp={transactions:[]};bal=15000000n;t+=20*60e3;j=(await o.check(W,s.ref))[1];assert.equal(j.state,'not_found');assert.ok(!('maybeInCoinbaseAccount' in j));});
 
-test('t1397: the hosted session code is gone (nothing can open a Coinbase buy page that could leave coins in a Coinbase account)',()=>{const o=createOnramp({env:{}});assert.equal(o.session,undefined);assert.deepEqual(Object.keys(o).sort(),['check','status']);});
+test('t1421: hosted session exists; off (no HEADLESS) never opens a Coinbase buy page',async()=>{const o=createOnramp({env:{}});assert.equal(typeof o.session,'function');assert.deepEqual(Object.keys(o).sort(),['check','hostedMode','session','status']);const [st,j]=await o.session('0x1111111111111111111111111111111111111111',{amount:20});assert.equal(st,503);assert.equal(j.error,'hosted_disabled');assert.equal(j.noMoneyMoved,true);});
+
+test('t1442 / decision 212: sandbox hosted is fail-closed and never calls Coinbase',async()=>{
+  const flags={...on(),KIPURSE_ONRAMP_HEADLESS:'sandbox'};const calls=[];
+  const o=createOnramp({env:flags,kv:createMemoryKV(),jwt:async()=>'J',fetchFn:async(u,init)=>{
+    calls.push({u,method:init?.method});throw new Error('must not call Coinbase');}});
+  const [st,j]=await o.session(W,{amount:20});
+  assert.equal(st,403,JSON.stringify(j));
+  assert.equal(j.ok,false);
+  assert.equal(j.error,'hosted_disabled_on_sandbox');
+  assert.equal(j.noMoneyMoved,true);
+  assert.equal(calls.length,0,'must not create a Coinbase hosted session');
+  assert.equal('url' in j,false);
+  const [zh,en]=String(j.message||'').split(' / ');
+  assert.ok(zh.includes('评审沙盒已关闭网页充值'));
+  assert.ok(en.startsWith('Hosted Onramp is closed on this review sandbox'));
+  assert.equal(/[一-鿿]/.test(en),false,'English half must have no CJK');
+});

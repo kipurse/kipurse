@@ -29,6 +29,24 @@ export const suiteV55=()=>({name:SUITE_V55,adapter:getAddress(V55.adapter),trust
 // sanity: the trust is the adapter's first CREATE (fails loudly if someone edits one address and not the other)
 if(getContractAddress({from:V55.adapter,nonce:1n})!==getAddress(V55.trust))throw Error('suite-v55: trust address is not CREATE(adapter, 1)');
 
+/** KIP-49 (decision 252): the Safe-administered suite "v5.5s" = V5.5 contracts (sources unchanged) redeployed by CREATE2 through the public
+ *  deterministic deployer with new salts, with a NEW FeeController whose immutable admin is the company Safe 0x82ec…64fD (recipient = Safe, feePpm 1000).
+ *  Pinned from handoff/run/kip49-safe-suite/kip49-deploy-plan.json (predicted; empty on Base at block 65752112, 2026-12-03). PREPARED ONLY: not deployed,
+ *  not shipped. Added NEXT TO V55: the V55 constants above are unchanged, so the live V5.5 wallet keeps matching its own suite.
+ *  OFF unless KIPURSE_V55S=1 (and only after the adapter is on chain and wired: adapter.fees = V55S.feeController, feeController.admin = Safe). */
+export const FLAG_V55S='KIPURSE_V55S';
+export const v55sOn=(env=process.env)=>String(env?.[FLAG_V55S]??'').trim()==='1';
+export const SUITE_V55S='v5.5s';
+export const V55S=Object.freeze({...V55,
+  factory:'0x12d9E0Df929d1FEC5710E0e9357Ce89a9A089eF0',adapter:'0xB885E42469ff21e151199786f0bbe482F960918d',trust:'0x1de518fAA5BbA3100e57f46B0B29b130462FC171',
+  vaultImpl:'0x5A1f2e8eAb467ed0f0A24CC78d2499D6e5872f04',floatImpl:'0xEf35504F0e3033886e5d35d5712375138EC266FD',feeController:'0x32E380236d4b716631473745A664Bc9dCD547763',
+  feeAdmin:'0x82ecF6e2F76eE100E4676dabe193bca6bcab64fD'});
+export const suiteV55S=()=>({name:SUITE_V55S,adapter:getAddress(V55S.adapter),trust:getAddress(V55S.trust)});
+/** Seat V2 suites (same seat V2 creation code + salt; the trust is a constructor arg). */
+export const isSeatV2Suite=name=>name===SUITE_V55||name===SUITE_V55S;
+if(getContractAddress({from:V55S.adapter,nonce:1n})!==getAddress(V55S.trust))throw Error('suite-v55s: trust address is not CREATE(adapter, 1)');
+if(getContractAddress({from:V55S.factory,nonce:1n})!==getAddress(V55S.vaultImpl)||getContractAddress({from:V55S.factory,nonce:2n})!==getAddress(V55S.floatImpl))throw Error('suite-v55s: impl addresses are not CREATE(factory, 1/2)');
+
 const SP='(address account,address spender,address token,uint160 allowance,uint48 period,uint48 start,uint48 end,uint256 salt,bytes extraData)';
 export const ADAPTER_V55_ABI=parseAbi([
   `function registerPermission(${SP} p) returns (address vault)`,`function pause(${SP} p)`,

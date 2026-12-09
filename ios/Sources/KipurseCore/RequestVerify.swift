@@ -89,7 +89,7 @@ public enum RequestVerify {
       if sel == OpsCap.selSetOpsPerDay {
         guard let want = choice.opsPerDay else { bad("changes the daily operations although you did not"); continue }
         if opsSet > 0 { bad("daily operations set twice") }
-        let opsVault = lc(adapter) == lc(KipurseSuite.v55.adapter) ? KipurseSuite.v55.vault(wallet: wallet) : OpsCap.vault(wallet: wallet)   // t1250: V5.5 vault on V5.5
+        let opsVault = lc(adapter) == lc(KipurseSuite.v55.adapter) ? KipurseSuite.v55.vault(wallet: wallet) : lc(adapter) == lc(KipurseSuite.v55s.adapter) ? KipurseSuite.v55s.vault(wallet: wallet) : OpsCap.vault(wallet: wallet)   // t1250: V5.5 vault on V5.5
         if inner.count != 36 || lc(target) != (opsVault ?? "-") { bad("daily-operations step targets something other than your vault") }
         if ir.dec(0) != String(want) { bad("daily operations differ from your choice") }
         opsSet += 1; res.notes.append("daily on-chain operations: \(want)"); continue
@@ -113,7 +113,7 @@ public enum RequestVerify {
     if requireRevoke && revokes != 1 { bad("a limit change must replace exactly your current permission") }
     let pol = p.policy
     // t1280 (Q2): guardian / registry / fee ceilings / sub-caps by the server's own formula (change: from the revoked permission; opening: template)
-    for why in policyProblems(pol, old: revokes == 1 ? revoked?.policy : nil, single: choice.single, daily: choice.daily, openSingle: choice.openSingle, openDaily: choice.openDaily, v55: lc(adapter) == lc(KipurseSuite.v55.adapter)) { bad(why) }
+    for why in policyProblems(pol, old: revokes == 1 ? revoked?.policy : nil, single: choice.single, daily: choice.daily, openSingle: choice.openSingle, openDaily: choice.openDaily, v55: lc(adapter) == lc(KipurseSuite.v55.adapter) || lc(adapter) == lc(KipurseSuite.v55s.adapter)) { bad(why) }
     if revokes == 1, let ra = revokeArgs { res.revokeArgs = ra }
     if pol[2] != choice.single { bad("per-payment cap differs from your choice") }
     if pol[3] != choice.daily { bad("daily cap differs from your choice") }

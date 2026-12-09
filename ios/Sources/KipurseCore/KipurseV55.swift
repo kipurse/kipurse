@@ -319,3 +319,19 @@ indirect enum ABIValue {
     for it in items { if it.dynamic { head += BatchVerify.w(UInt64(headLen + tail.count)); tail += it.encoded } else { head += it.encoded } }
     return head + tail }
 }
+
+/// KIP-49 (decision 252): the Safe-administered suite "v5.5s". Contract sources unchanged from V5.5; only the FeeController is new, with
+/// admin = company Safe 0x82ec…64fD (recipient = Safe, feePpm 1000). Because the FeeController address is immutable in the adapter, the factory,
+/// adapter, trust and vault / float implementations are redeployed too (CREATE2 through the public deterministic deployer 0x4e59, new salts;
+/// handoff/run/kip49-safe-suite/kip49-deploy-plan.json). PREPARED ONLY: not deployed, not shipped. Added NEXT TO V5.5: the V5.5 constants above stay.
+public enum KipurseV55S {
+  public static let adapter = "0xB885E42469ff21e151199786f0bbe482F960918d"
+  /// CREATE(adapter, nonce 1)
+  public static let trust = "0x1de518fAA5BbA3100e57f46B0B29b130462FC171"
+  public static let vaultFactory = "0x12d9E0Df929d1FEC5710E0e9357Ce89a9A089eF0"
+  /// CREATE(factory, 1) / CREATE(factory, 2)
+  public static let vaultImpl = "0x5A1f2e8eAb467ed0f0A24CC78d2499D6e5872f04"
+  public static let floatImpl = "0xEf35504F0e3033886e5d35d5712375138EC266FD"
+  /// admin = recipient = company Safe
+  public static let feeController = "0x32E380236d4b716631473745A664Bc9dCD547763"
+}

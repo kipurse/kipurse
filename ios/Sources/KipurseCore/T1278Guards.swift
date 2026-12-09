@@ -159,12 +159,16 @@ public extension VaultCheck {
 /// whenever the chain gives an answer; the server's numbers are only a fallback while no chain value has been read.
 public enum CapsSource {
   /// Merge a chain read: a definitive chain answer (ready / unset) replaces the server's; an unreadable one keeps what is there (last good value).
+  /// t1530: the shown state already carries a wallet safety limit (read, never set, or a failed read) — whatever its source.
+  public static func hasValue(_ s: WalletState) -> Bool {
+    (s.raw["caps"] != nil && s.raw["caps"] != .null) || s.raw["capsUnset"]?.bool == true
+  }
   public static func merged(_ s: WalletState, chain r: SafetyCaps.Read) -> WalletState {
     if case .unreadable = r.caps {
       // t1282 (decision 156): a failed read with no earlier value used to leave [zh] on "[zh]" forever; mark it unreadable
       // so the row says "[zh]" (a later good read replaces it). An earlier good / unset value is still kept.
-      let hasValue = (s.raw["caps"] != nil && s.raw["caps"] != .null) || s.raw["capsUnset"]?.bool == true
-      return hasValue || s.raw["capsUnreadable"]?.bool == true ? s : s.withSafetyCaps(.unreadable, source: "chain")
+      let had = CapsSource.hasValue(s)
+      return had || s.raw["capsUnreadable"]?.bool == true ? s : s.withSafetyCaps(.unreadable, source: "chain")
     }
     return s.withSafetyCaps(r.caps, start: r.start, end: r.end, source: "chain")
   }

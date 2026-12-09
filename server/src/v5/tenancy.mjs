@@ -34,7 +34,12 @@ export function resolveTenant({url,headers,reg,index,allowSingleDefault=true,def
   if(tok&&!tok.startsWith('kps_')){cred=index.get('agent',sha256(tok))??index.get('oauth',sha256(tok));}
   // t1251 (decision 120): a credential of a wallet the owner moved away from (retired) is not honoured: the request is routed as if it had none,
   // so the current wallet answers with its own 401 and the agent re-authorises there (a retired wallet is never served, never builds a runtime).
-  if(cred&&reg.get(cred)?.retired)cred=null;
+  /* KIP-49 decision 266 (owner t1559): an AI connected on a wallet the owner later moved away from stays connected on the wallet it moved to.
+     The credential is followed along the registry movedTo chain, ONLY when every hop belongs to the same owner (the move is the owner's
+     own signed move). Before: cred=null (t1251) and the AI had to re-authorise. A retired wallet is still never served itself. */
+  if(cred&&reg.get(cred)?.retired){const nw=followMoved(cred,a=>reg.get(a));const same=nw&&String(nw).toLowerCase()!==String(cred).toLowerCase()&&!reg.get(nw)?.retired
+      &&reg.get(cred)?.owner&&reg.get(nw)?.owner&&String(reg.get(cred).owner).toLowerCase()===String(reg.get(nw).owner).toLowerCase();
+    cred=same?String(nw).toLowerCase():null;}
   const ck=/(?:^|;\s*)kpt=(0x[0-9a-fA-F]{40})/.exec(String(headers.cookie??''))?.[1]??null;
   if(!hint&&ck&&!m){hint=ck;via='cookie';}
   // t1251 (decision 120): a wallet named in the URL / header / cookie that the owner moved away from routes to the wallet it moved to (retired wallets

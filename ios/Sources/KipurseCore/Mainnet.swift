@@ -128,6 +128,8 @@ public struct LedgerRow: Identifiable, Equatable {
   public var orderItem: String? = nil, orderMerchant: String? = nil, orderQuote: String? = nil, orderBudget: String? = nil, orderTrial: Bool = false, orderTier: String? = nil, orderSource: String? = nil, payeeName: String? = nil, payeeAddress: String? = nil
   /// t1129: network fee paid from the wallet's own USDC inside this transaction (withdraw fee, safety-limit change, Face ID…).
   public var fee: Int64? = nil
+  /// decision 266 (owner t1558): this row happened on an earlier wallet of the same owner (before a wallet move); `moved` = USDC moved by a "[zh]" row.
+  public var oldWallet: Bool = false, moved: Int64? = nil
   public var id: String { tx + account }
   public var isVault: Bool { account == "vault" }
   /// The owner's own Coinbase wallet (signature network fees): shown, but not part of the wallet balance.
@@ -135,7 +137,7 @@ public struct LedgerRow: Identifiable, Equatable {
   public init?(_ j: JSONValue) {
     guard let tx = j["tx"]?.string, tx.hasPrefix("0x"), let t = j["t"]?.atomic, let d = j["delta"]?.atomic else { return nil }
     let b = j["balance"]?.atomic; if b == nil && j["account"]?.string != "owner" { return nil }
-    self.tx = tx; self.t = Date(timeIntervalSince1970: TimeInterval(t)); account = j["account"]?.string ?? "wallet"; kind = j["kind"]?.string ?? ""; delta = d; balance = b; zh = j["zh"]?.string ?? ""; fee = j["detail"]?["fee"]?.atomic.flatMap { $0 > 0 ? $0 : nil }
+    self.tx = tx; self.t = Date(timeIntervalSince1970: TimeInterval(t)); account = j["account"]?.string ?? "wallet"; kind = j["kind"]?.string ?? ""; delta = d; balance = b; zh = j["zh"]?.string ?? ""; oldWallet = j["oldWallet"]?.bool ?? false; moved = j["moved"]?.atomic; fee = j["detail"]?["fee"]?.atomic.flatMap { $0 > 0 ? $0 : nil }
     if let o = j["order"] { orderItem = o["item"]?.string.flatMap { $0.isEmpty ? nil : $0 }; orderMerchant = o["merchant"]?.string.flatMap { $0.isEmpty ? nil : $0 }; orderQuote = o["user_request"]?.string.flatMap { $0.isEmpty ? nil : $0 }; orderBudget = o["max_price"]?.string.flatMap { $0.isEmpty ? nil : $0 }; orderTrial = o["tier"]?.string == "stranger"; orderTier = o["tier"]?.string; orderSource = o["source"]?.string; payeeName = o["payeeName"]?.string.flatMap { $0.isEmpty ? nil : $0 }; payeeAddress = o["payee"]?.string }
   }
   /// "+10" / "−0.02673"

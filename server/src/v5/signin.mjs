@@ -127,7 +127,8 @@ ${o.onb?`<div class=c><b>${t('(1) 登录：签一个名，不花钱','(1) Sign i
 <script type="application/json" id=kp-data>${JSON.stringify({id,nonce:o.nonce,chainId,statement:signinStatementFor(o.x,o.y)}).replace(/</g,'\\u003c')}</script><script nonce="${nonce}" src="/signin.js?v=${SIGNIN_JS_V}" integrity="${sri()}"></script></html>`;}
   async function handle(req,res,u,{readBody}){const p=u.pathname;
     const json=(c,o)=>{res.writeHead(c,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(o));};
-    try{if(p==='/signin.js'&&req.method==='GET'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store'});res.end(script());return true;}
+    try{
+      if(p==='/signin.js'&&req.method==='GET'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store'});res.end(script());return true;}
       if(p==='/signin/start'&&req.method==='POST'){const b=await readBody(req);json(200,await start({x:b.x,y:b.y,setup:b.setup,id:b.id,r:b.r,s:b.s}));return true;}
       if(p==='/signin/message'&&req.method==='POST'){const b=await readBody(req);json(200,message(String(b.id??''),String(b.address??'')));return true;}
       if(p==='/signin/verify'&&req.method==='POST'){const b=await readBody(req);json(200,await verify(String(b.id??''),{address:b.address,message:b.message,signature:b.signature,poll:b.poll}));return true;}

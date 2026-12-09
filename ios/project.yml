@@ -13,22 +13,22 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "116"
+    CURRENT_PROJECT_VERSION: "131"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: $(KIPURSE_TEAM_ID)   # from Config/Local.xcconfig
 targets:
   Kipurse:
     type: application
     platform: iOS
-    sources:   # t784: never bundle backup copies (*.bak*, *.orig)
+    sources:   # t784 + t1488s: never bundle backup copies (*.bak*, *.orig, *.pre-*, *.rej, *~, ._*, .DS_Store, *.swp)
       - path: App/Sources
-        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*"]
+        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*", "**/*.pre-*", "**/*.rej", "**/*~", "**/.DS_Store", "**/._*", "**/*.swp"]
       - path: App/Resources
-        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*"]
+        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*", "**/*.pre-*", "**/*.rej", "**/*~", "**/.DS_Store", "**/._*", "**/*.swp"]
       - path: Shared
-        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*"]
+        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*", "**/*.pre-*", "**/*.rej", "**/*~", "**/.DS_Store", "**/._*", "**/*.swp"]
       - path: App/Assistant
-        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*"]
+        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*", "**/*.pre-*", "**/*.rej", "**/*~", "**/.DS_Store", "**/._*", "**/*.swp"]
     # App/Assistant = optional Siri / Spotlight module (remove it + KP_ASSISTANT below)
     # t1275 (#5): entitlements are two hand-kept files (XcodeGen's `entitlements:` key forces ONE file on both configs). Both carry the app group,
     # App Attest production (t629, owner approved) and the keychain groups; aps-environment: Release production (t147), Debug development:
@@ -104,7 +104,7 @@ targets:
     platform: iOS
     sources:
       - path: UITests
-        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*"]
+        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*", "**/*.pre-*", "**/*.rej", "**/*~", "**/.DS_Store", "**/._*", "**/*.swp"]
     dependencies: [{ target: Kipurse }]
     settings:
       base:
@@ -118,9 +118,9 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: Widget
-        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*"]
+        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*", "**/*.pre-*", "**/*.rej", "**/*~", "**/.DS_Store", "**/._*", "**/*.swp"]
       - path: Shared
-        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*"]
+        excludes: ["**/*.bak*", "**/*.orig", "**/*.removed*", "**/*.pre-*", "**/*.rej", "**/*~", "**/.DS_Store", "**/._*", "**/*.swp"]
     entitlements:
       path: Widget/KipurseWidget.entitlements
       properties:

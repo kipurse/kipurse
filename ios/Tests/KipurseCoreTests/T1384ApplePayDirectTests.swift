@@ -18,7 +18,12 @@ final class T1384ApplePayDirectTests: XCTestCase {
 
   func testSheetCollectsNoContactAndOnlyPlacesAnEmbeddedOrder() throws {
     let s = code(try src("App/Sources/ApplePayTopUp.swift"))
-    for bad in ["TextField", "SecureField", "keyboardType", "validPhone", "validEmail", "verify/start", "verify/submit", "\"order\"", "agreedAt", "phone/onramp/session", "coinbase.com/buy", "InApp.open", "UIApplication.shared.open", "openFreePage", "fallbackUrl"] {
+    // t1485 (owner-approved): the ONLY input in the sheet is the whole-dollar "other amount" field (numberPad, id applepay.custom). Any other TextField / keyboard type / contact hint still fails.
+    XCTAssertEqual(s.components(separatedBy: "TextField(").count - 1, 1, "exactly one TextField: the amount field")
+    XCTAssertEqual(s.components(separatedBy: "keyboardType(").count - 1, 1); XCTAssertTrue(s.contains("keyboardType(.numberPad)"), "digits only")
+    XCTAssertTrue(s.contains("\"applepay.custom\""), "the one field is the amount field")
+    for bad in ["textContentType", "emailAddress", "phonePad", ".namePhonePad", "telephoneNumber", "SSN", "birth"] { XCTAssertFalse(s.contains(bad), "ApplePayTopUp.swift must not contain \(bad)") }
+    for bad in ["SecureField", "validPhone", "validEmail", "verify/start", "verify/submit", "\"order\"", "agreedAt", "phone/onramp/session", "coinbase.com/buy", "InApp.open", "UIApplication.shared.open", "openFreePage", "fallbackUrl"] {
       XCTAssertFalse(s.contains(bad), "ApplePayTopUp.swift must not contain \(bad)")
     }
     XCTAssertTrue(s.contains("phone/onramp/applepay/")); XCTAssertTrue(s.contains("\"embedded\""))
@@ -33,7 +38,7 @@ final class T1384ApplePayDirectTests: XCTestCase {
     for (f, s) in try appSources() { let c = code(s)
       for bad in stale { XCTAssertFalse(c.contains(bad), "\(f) still has \(bad)") }
       XCTAssertFalse(c.contains("coinbase.com/buy"), "\(f) opens a Coinbase buy page that could leave coins in the account")
-      XCTAssertFalse(c.contains("phone/onramp/session"), "\(f) calls the hosted-session route (coins may stay in the account)") }
+      XCTAssertFalse(c.contains("phone/onramp/session") && f != "HostedTopUp.swift", "\(f) calls the hosted-session route outside the t1567 hosted sheet (its destination is always the Kipurse wallet)") }   // t1567: HostedTopUp.swift is the one allowed caller
     XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("App/Sources/ApplePayBuy.swift").path))
     XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("App/Sources/ApplePayHosted.swift").path))
   }
@@ -50,8 +55,22 @@ final class T1384ApplePayDirectTests: XCTestCase {
     let v = try src("App/Sources/MainnetViews.swift")
     XCTAssertTrue(v.contains("T(\"Apple Pay 充值\", \"Add money with Apple Pay\")"), "the button label stays")
     XCTAssertTrue(v.contains("ApplePayTopUpSheet().environmentObject(m)")); XCTAssertTrue(v.contains("deposit.applepay"))
+    XCTAssertFalse(v.contains("HostedOnrampSheet"), "t1475 / decision 217: sandbox Hosted entry is gone")
+    XCTAssertTrue(v.contains("deposit.hosted"), "t1567: the Coinbase hosted purchase page is the main top-up entry")
+    let a = try src("App/Sources/ApplePayTopUp.swift")
+    XCTAssertFalse(a.contains("struct HostedOnrampSheet"), "t1475 / decision 217: sandbox Hosted sheet is gone")
+    XCTAssertFalse(a.contains("no real charge"))
+    XCTAssertFalse(a.contains("不扣真实的钱"))
+    XCTAssertFalse(a.contains("EmailSandbox"), "t1527 / t1528: no session type skips Coinbase Verified on the client")
+    let c = try src("App/Sources/CoinbaseSignIn.swift")
+    XCTAssertFalse(c.contains("HostedOnrampSheet"))
+    XCTAssertFalse(c.contains("不扣真实的钱"), "t1507 (Claude L-3): the sandbox page says exactly what is true")
+    XCTAssertFalse(c.contains("No real charge"))
+    XCTAssertFalse(c.contains("请不要往里转真钱") || c.contains("EmailSandboxHome"), "t1528s7575: the reviewer sandbox page is deleted with the email sign-in")
+    XCTAssertFalse(c.contains("email.hosted"))
+    XCTAssertTrue(c.contains("ServerText.isTransportFailure") && c.contains("RescueText.banner"), "R1 offline banner stays")
   }
-  func testVersion116() throws { XCTAssertTrue(try src("project.yml").contains("CURRENT_PROJECT_VERSION: \"116\"")) }
+  func testVersion131() throws { XCTAssertTrue(try src("project.yml").contains("CURRENT_PROJECT_VERSION: \"131\"")) }   // decision 287 131 = many trusts (paging, 2000 cap, batches, Multicall3); 130 = key change re-confirm screen; t1553s7759: 124 = KIP-49 App part (v4 patch, MoveFollow chain [V5.5, v5.5s]); was 123 = t1530 caps speed + t1531/1532 withdraw vault read + t1533 Apple Pay option B (OpeningV56.enabled still false); was 122 = opening entry / upgrade row
   func testOnlyACoinbaseHttpsPayLinkLoads() {
     XCTAssertNotNil(ApplePayOnramp.payURL(["url": "https://pay.coinbase.com/v2/api-onramp/embedded?x=1"]))
     for bad in ["https://evil.example/x", "http://pay.coinbase.com/x", "https://coinbase.com.evil.example/x", "javascript:alert(1)"] { XCTAssertNil(ApplePayOnramp.payURL(["url": bad]), bad) }

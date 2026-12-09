@@ -176,9 +176,9 @@ struct RescueGuideView: View {
       if FeatureSwitch.chainRevoke.on {
         Divider()
         Text(T("只想先让 AI 停止付款？", "Just want to stop AI payments first?")).font(.headline)
-        Text(T("这一步会取消所有 AI 的付款授权，不会转走你的钱。同样需要你用 Coinbase 确认，手续费从 Coinbase 钱包里的 USDC 付。以后要再用 AI 付款，重新开通即可。", "This cancels every AI payment permission without moving your money. You confirm with Coinbase and pay the small fee from the USDC in your Coinbase wallet. To use AI payments again later, set them up again.")).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(T("这一步会暂停所有 AI 付款，不会转走你的钱。同样需要你用 Coinbase 确认，手续费从 Coinbase 钱包里的 USDC 付。以后要再用 AI 付款，在 App 里恢复即可。", "This pauses all AI payments without moving your money. You confirm with Coinbase and pay the small fee from the USDC in your Coinbase wallet. To use AI payments again later, resume them in the app.")).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if let s = stop {
-          Label(T("将要做：取消所有 AI 付款授权（不动你的钱）", "This will: cancel all AI payment permissions (your money is not moved)"), systemImage: "hand.raised").font(.subheadline).accessibilityIdentifier("rescue.stopPreview")
+          Label(T("将要做：暂停所有 AI 付款（不动你的钱）", "This will: pause all AI payments (your money is not moved)"), systemImage: "hand.raised").font(.subheadline).accessibilityIdentifier("rescue.stopPreview")
           BigButton(T("用 Coinbase 账户确认停止", "Confirm stop with Coinbase"), icon: "hand.raised.fill") { Task { await confirm(s) } }.accessibilityIdentifier("rescue.stopConfirm")
         } else {
           Button(T("准备停止全部 AI 付款", "Prepare to stop all AI payments")) { Task { await prepareStop() } }.accessibilityIdentifier("rescue.stopPrepare")
