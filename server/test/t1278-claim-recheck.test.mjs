@@ -22,9 +22,14 @@ test('t1278 S4 ledger: claim(check, after) run inside the claim transaction; a r
   let after=0;const ok=L.claimWithin('k2',row,null,'a',100n,{check:()=>null,after:()=>{after++;assert.equal(L.db.isTransaction,true);}});assert.equal(ok.admitted,true);assert.equal(after,1);
   const no=L.claimWithin('k3',{...row,amount:200n},null,'a',100n,{after:()=>{after++;}});assert.equal(no.admitted,false);assert.equal(after,1,'after() only for an admitted claim');});
 
+test('t1587 (decision 299) lock: the same payee with a nearby amount (60001 vs 60000) in flight is judged a possible duplicate, not a cap hit (t1280 decision 140, by design, unchanged)',async()=>{
+  const e=engineFor();const M=e.engine.mandates;M.propose({items:[{kind:'agent_limits',agentId:'a1',daily:'0.1',monthly:'10'}]});approveAll(M);
+  const P=fresh();M.remember(P,'Shop');const w0=e.s.writes.length;between(e,()=>otherInFlight(e,{payee:P,amount:60001}));
+  const r=await e.engine.pay({agentId:'a1',request:direct('60000','s4-dup',P),idempotencyKey:idem()});
+  assert.equal(r.state,'rejected',JSON.stringify(r));assert.equal(r.reason,'POSSIBLE_DUPLICATE_PURCHASE');assert.equal(r.nothingPaid,true);assert.equal(e.s.writes.length,w0,'nothing sent');});
 test('t1278 S4: per-AI daily cap is re-checked at claim time, counting another in-flight payment of the same AI',async()=>{
   const e=engineFor();const M=e.engine.mandates;M.propose({items:[{kind:'agent_limits',agentId:'a1',daily:'0.1',monthly:'10'}]});approveAll(M);
-  const P=fresh();M.remember(P,'Shop');const w0=e.s.writes.length;between(e,()=>otherInFlight(e,{payee:P,amount:60001}));/* t1280: not the same amount, so this tests the per-AI cap, not the duplicate guard */
+  const P=fresh();M.remember(P,'Shop');const w0=e.s.writes.length;between(e,()=>otherInFlight(e,{payee:fresh(),amount:50000}));/* t1587 (decision 299): a clearly different purchase (other payee, amount far apart), so the near-duplicate guard (t1280) does not answer first and the per-AI cap branch is what is tested */
   const r=await e.engine.pay({agentId:'a1',request:direct('60000','s4-a',P),idempotencyKey:idem()});
   assert.equal(r.state,'rejected',JSON.stringify(r));assert.equal(r.reason,'AGENT_DAILY_CAP');assert.equal(r.nothingPaid,true);assert.equal(e.s.writes.length,w0,'nothing sent');
   // without the other payment the same request pays, and its order row is complete (not provisional)

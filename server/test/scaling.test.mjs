@@ -15,7 +15,9 @@ test('sqlite KV: two handles on one file behave like two workers (put/take singl
 test('key scheme is tenant-partitioned',()=>{assert.equal(kvKey('chal','0xABC','n'),'chal:0xabc:n');assert.equal(kvKey('rl',null,'x'),'rl:global:x');assert.equal(tenantKey('0xAbC'),'0xabc');
   const d=dir();const st=createFileTenantState({dir:d});st.save('0xAA',{a:1});st.save('0xBB',{b:2});assert.deepEqual(st.load('0xaa'),{a:1});assert.deepEqual(st.load('0xbb'),{b:2});assert.deepEqual(st.load('0xcc',{}),{});});
 test('rate limiter: per key and global',()=>{const L=createRateLimiter(createMemoryKV(),{perKey:2,global:3,windowMs:1000});
-  assert.equal(L.hit('s','a'),false);assert.equal(L.hit('s','a'),false);assert.equal(L.hit('s','a'),true,'per-key');assert.equal(L.hit('s','b'),true,'global');});
+  assert.equal(L.hit('s','a'),false);assert.equal(L.hit('s','a'),false);assert.equal(L.hit('s','a'),true,'per-key');
+  /* t1512 H1 (t1587 decision 299: the old assertion predates it): a key already over its own limit does not use up the global budget, so b is still inside it (global count 3 of 3) and c is the first one over */
+  assert.equal(L.hit('s','b'),false,'the over-limit key a did not count toward global');assert.equal(L.hit('s','c'),true,'global');});
 test('revocation feed: erase on worker A disables the token on worker B after reload',()=>{const kv=createSqliteKV({file:join(dir(),'kv.sqlite')});const tok='kpa_'+'x'.repeat(40);
   const mk=()=>[{id:'muse',tokenSha256:hashToken(tok)}];const a=mk(),b=mk();const S={};revokeAllAgents(S,()=>{},a,kv);
   assert.equal(resolveAgent(a,tok),null);assert.ok(resolveAgent(b,tok),'B not yet reloaded');assert.equal(reloadRevocations(kv,b),1);assert.equal(resolveAgent(b,tok),null);assert.equal(reloadRevocations(kv,b),0);});

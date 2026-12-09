@@ -26,10 +26,10 @@ test('corePath strips the per-wallet prefix',()=>{
   assert.equal(corePath('/t/0x51500000000000000000000000000000000039B6/owner/withdraw/prepare'),'/owner/withdraw/prepare');
 });
 
-const ALLOW=['/healthz','/metrics','/signin/email','/signin/email/capabilities','/signin/email/start','/signin/email/verify','/signin/email/status',
+const ALLOW=['/healthz','/metrics',   // t1528: the reviewer email sign-in routes are gone (404), so they are no longer review paths: see BLOCK
   '/phone/onramp/applepay/embedded','/phone/onramp/applepay/status','/phone/onramp/session','/phone/onramp/status',
   '/t/0x51500000000000000000000000000000000039B6/phone/onramp/status'];
-const BLOCK=['/onboard','/onboard/new','/onboard/new/start','/onboard/new/confirm','/onboard/confirm',
+const BLOCK=['/signin/email','/signin/email/start','/signin/email/verify','/signin/email/status','/onboard','/onboard/new','/onboard/new/start','/onboard/new/confirm','/onboard/confirm',
   '/signin','/signin/start','/signin/message','/signin/verify','/signin.js',
   '/owner/withdraw','/owner/withdraw/prepare','/owner/withdraw/quote','/owner/pay','/owner/pay/submit',
   '/owner/limits','/owner/limits/prepare','/owner/emergency','/approve/trust','/approve/trust/prepare',

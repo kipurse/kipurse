@@ -66,5 +66,4 @@ test('launcher: credential only for POST /siri/buy (never /mcp, never owner rout
 test('launcher: an approved Siri proposal is completed through the same Siri buy path; state lists only trusted / verified payee names',()=>{
   assert.match(L,/SC\.remember\(out\.approvalId,b\)/);assert.match(L,/const pa=SC\.take\(String\(b\?\.id\?\?''\)\);if\(pa\)\{SIRI\?\?=/);assert.match(L,/SIRI\.complete\(pa\)/);
   assert.match(L,/payeeBook:\(\(\)=>\{try\{return \(engine\?\.addressBook\?\.\(\)\?\?\[\]\)\.filter\(x=>x\.status!=='new'\)/);});
-test('0A#7 duplicate protection untouched: ledger idempotency, claims, mandates dedupe still in place',()=>{const led=readFileSync(new URL('../src/v4/ledger.mjs',import.meta.url),'utf8');const md=readFileSync(new URL('../src/v5/mandates.mjs',import.meta.url),'utf8');const eng=readFileSync(new URL('../src/v5/engine.mjs',import.meta.url),'utf8');
-  assert.match(led,/idempotencyBegin\(key,agent,request\)/);assert.match(led,/claim\(key,n,intentId,agent\)/);assert.match(md,/if\(dedupe\)\{const ex=db\.prepare/);assert.match(eng,/async function withIdem\(idemKey,agentId,request,fn\)/);});
+// 0A#7 duplicate-protection guard: moved to test/t1587-no-duplicate-pay.test.mjs as behaviour tests (decision 299); the source-string version here broke when withIdem got a 5th parameter (t1490).

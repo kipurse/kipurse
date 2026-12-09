@@ -76,7 +76,7 @@ test('decision 132: ledger complete() is false while older records are still loa
   fail=false;await L.refresh({force:true});assert.equal(L.complete(),true);L.forget();assert.equal(L.complete(),false);});
 test('decision 132: the launcher sends ledgerComplete with the rows (readState), and ledger_scan_failed may carry the primary firstErrCode (enum)',()=>{
   const s=fs.readFileSync(new URL('../mainnet/mainnet-owner-launch.mjs',import.meta.url),'utf8');
-  assert.match(s,/ledgerComplete:\(\(\)=>\{try\{return LED\.complete\(\);\}catch\{return null;\}\}\)\(\)[^,]*,ledger:\(\(\)=>/);
+  assert.match(s,/ledgerComplete:\(\(\)=>\{try\{return LED\.complete\(\);\}catch\{return null;\}\}\)\(\)[^,]*,(ledgerHistoryFloor:\(\(\)=>\{try\{return LED\.historyFloor\(\);\}catch\{return null;\}\}\)\(\)[^,]*,)?ledger:\(\(\)=>/);/* t1586: ledgerHistoryFloor may sit between */
   assert.match(s,/OBS\.log\('ledger_scan_failed',\{errCode:rpcErrCode\(e\),\.\.\.\(f\?\{firstErrCode:f\}:\{\}\)\}\)/);});
 test('firstErrCode: the primary\'s own code is remembered briefly; obs forces it into the enum',async()=>{
   _rpcResetForTests();const {rpcRecentPrimaryErrCode}=await import('../src/v5/rpc.mjs');

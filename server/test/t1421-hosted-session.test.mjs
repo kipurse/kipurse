@@ -69,12 +69,12 @@ test('t1442: even a bad wallet or a would-be Coinbase rejection never reaches Co
   assert.equal(f.calls.length,0);
 });
 
-test('launcher: hosted session is closed unless sandbox (off => 503 hosted_disabled); destination is email-sandbox wallet or the phone session wallet, never a client address',()=>{
+test('launcher: hosted session is closed unless sandbox (off => 503 hosted_disabled); destination is the phone session wallet, never a client address',()=>{
   const s=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../mainnet/mainnet-owner-launch.mjs'),'utf8');
   assert.match(s,/pathname==='\/phone\/onramp\/session'/);
   assert.match(s,/hostedMode\(ENV\)==='off'\)return j\(503,\{ok:false,error:'hosted_disabled'/);
   assert.equal(s.includes("hostedMode(process.env)!=='sandbox'"),false);
   assert.match(s,/ONRAMP\.session\(w,/);
-  assert.match(s,/const w=es\?es\.wallet:R\.wallet/);
+  assert.match(s,/const w=R\.wallet;/);   // t1528: phone session only, the email-sandbox wallet is gone
   assert.ok(!/fallbackUrl/.test(s.split('\n').find(x=>x.includes('/phone/onramp/session'))||''));
 });

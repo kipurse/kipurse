@@ -77,9 +77,9 @@ test('d) lineage + chain trust: windows of at most 10000 blocks, progress saved 
   const C=createChainTrustList({pub:pc,pairs:[{trust:TR,account:W,fromBlock:1}],file:cf,now:()=>1e6});await C.refresh({force:true});
   assert.ok(pc.st.ranges.every(([a,b])=>b-a+1<=10000));const cs=JSON.parse(fs.readFileSync(cf,'utf8'));assert.equal(Object.values(cs.pairs)[0].next,30_001,'chain trust: windows up to 30000 saved; the window from 30001 failed');});
 // ---- a) launcher background refresh
-test('a) launcher: background refresh every 3 s only for a tenant read in the last 2 min, otherwise every >= 60 s (never off); errCode logged',()=>{
+test('a) launcher: background refresh every 3 s only for a tenant read in the last 2 min, otherwise (t1586) only reconcileSubmitted + retention every >= 60 s; errCode logged',()=>{
   const s=fs.readFileSync(new URL('../mainnet/mainnet-owner-launch.mjs',import.meta.url),'utf8');
-  assert.match(s,/setInterval\(\(\)=>\{const active=Date\.now\(\)-RSC\.readAt<RSC_ACTIVE_MS;if\(active\|\|Date\.now\(\)-RSC\.at>=RSC_IDLE_MS\)rscRefresh\(\)/);
+  assert.match(s,/setInterval\(\(\)=>\{const active=Date\.now\(\)-RSC\.readAt<RSC_ACTIVE_MS;if\(active\)rscRefresh\(\)/);/* t1586 decision 297 B: idle tenants no longer recompute the chain part */
   assert.match(s,/RSC_IDLE_MS=Number\(process\.env\.KIPURSE_READ_STATE_IDLE_MS\?\?60000\)/);assert.match(s,/RSC_ACTIVE_MS=Number\(process\.env\.KIPURSE_READ_STATE_ACTIVE_MS\?\?120000\)/);
   assert.match(s,/const readState=async\(\)=>\{RSC\.readAt=Date\.now\(\);/);
   assert.match(s,/OBS\.log\('ledger_scan_failed',\{errCode:rpcErrCode\(e\)[,}]/);/* t1585: may add firstErrCode (enum) */

@@ -2,7 +2,7 @@
 // t1488s (owner 10:12 PM CT 12-01 "[zh]"): Hosted web top-up is hard-closed in production; Apple Pay Headless stays live.
 import test from 'node:test';import assert from 'node:assert/strict';
 import {writeFileSync,mkdtempSync,readFileSync} from 'node:fs';import {tmpdir} from 'node:os';import {join,dirname} from 'node:path';import {fileURLToPath} from 'node:url';
-import {createOnramp,createApplePay,hostedMode,applePayMode,refuseEmailOnrampIfNotSandbox} from '../src/v5/onramp.mjs';import {createMemoryKV} from '../src/v5/store.mjs';
+import {createOnramp,createApplePay,hostedMode,applePayMode} from '../src/v5/onramp.mjs';import {createMemoryKV} from '../src/v5/store.mjs';
 const W='0x1111111111111111111111111111111111111111';
 const keyFile=()=>{const d=mkdtempSync(join(tmpdir(),'hc-'));const f=join(d,'k.json');writeFileSync(f,JSON.stringify({id:'kid',privateKey:'FAKE'}));return f;};
 const prod=()=>({KIPURSE_ONRAMP_ENABLED:'1',KIPURSE_ONRAMP_HEADLESS:'live',KIPURSE_ONRAMP_KEY_FILE:keyFile()});   // exactly the production env: no 48, ENABLED=1, HEADLESS=live
@@ -35,16 +35,11 @@ test('Apple Pay Headless is untouched: live mode still reaches orderEmbedded beh
   await a.orderEmbedded(W,{amount:25}).catch(()=>{});
   assert.ok(calls.every(p=>!/onramp\/sessions/.test(p)),'Apple Pay never uses the Hosted sessions endpoint: '+calls.join(','));
 });
-test('email sandbox users still cannot use Hosted in production',()=>{
-  const r=refuseEmailOnrampIfNotSandbox('hosted',prod());assert.equal(r[0],503);
-});
 test('launcher: /phone/onramp/session checks off => 503 hosted_disabled BEFORE the verified gate / limiter / session(); no live path in source',()=>{
   const src=readFileSync(join(here,'../mainnet/mainnet-owner-launch.mjs'),'utf8');
   const line=src.split('\n').find(l=>l.includes("'/phone/onramp/session'")&&l.includes('ONRAMP.session('));assert.ok(line);
   const iOff=line.indexOf("hostedMode(ENV)==='off'"),iGate=line.indexOf('PGATE('),iLim=line.indexOf('ONRLIM(w)'),iSess=line.indexOf('ONRAMP.session(');
   assert.ok(iOff>0&&iOff<iGate&&iGate<iLim&&iLim<iSess);
   assert.ok(line.includes("error:'hosted_disabled'")&&line.slice(iOff,iGate).includes('503'));
-  const on=readFileSync(join(here,'../src/v5/onramp.mjs'),'utf8');
-  assert.equal(on.includes("/platform/v2/onramp/sessions',{method:'POST'"),false,'the live Hosted POST is removed');
-  assert.ok(!/m==='live'\)return/.test(on.slice(on.indexOf('async session('),on.indexOf('async check('))));
+  /* decision 273 (owner t1567): Hosted re-opened only with KIPURSE_ONRAMP_HOSTED=1 + HEADLESS=live (t1567 test). The old 'live Hosted POST is removed from the source' assertion is superseded; production-without-the-switch stays closed (first test above + the 503 line check here). */
 });

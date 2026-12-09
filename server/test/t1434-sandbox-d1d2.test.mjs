@@ -2,12 +2,8 @@
 // t1434 / decision 208: sandbox config must not keep owner/Pimlico material; user messages must localize [zh] / En.
 import test from 'node:test';import assert from 'node:assert/strict';
 import {sanitizeSandboxTrustflowConfig,ZERO_ADDR} from '../src/v5/sandbox-config-sanitize.mjs';
-import {createEmailSignin,EMAIL_OK} from '../src/v5/email-signin.mjs';
 import {SANDBOX_NO_MAINNET} from '../src/v5/sandbox-lock.mjs';
-import {EMAIL_ONRAMP_UNAVAILABLE} from '../src/v5/onramp.mjs';
 import {localizeJSON} from '../src/v5/i18n.mjs';
-import {createMemoryKV} from '../src/v5/store.mjs';
-import {writeFileSync,mkdtempSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
 
 const SPLIT=/^[\s\S]*[\u3400-\u9fff][\s\S]* \/ [^\u3000-\u303f\u3400-\u9fff\uff00-\uffef]+$/;
 function both(msg, zhPart, enPart){
@@ -59,28 +55,6 @@ test('sanitizeSandboxTrustflowConfig drops owner wallets, 0x5150-like addrs, and
   assert.ok(changedPaths.includes('$.engine.bundler'));
 });
 
-test('email start / bad_email / bad_code / unavailable localize and keep the 000000 hint in English',async()=>{
-  const keyFile=()=>{const d=mkdtempSync(join(tmpdir(),'em-'));const f=join(d,'k.json');writeFileSync(f,JSON.stringify({id:'kid',privateKey:'FAKE'}));return f;};
-  const env={KIPURSE_EMAIL_SIGNIN:'sandbox',KIPURSE_EMAIL_SIGNIN_PEPPER:'test-pepper',KIPURSE_ONRAMP_ENABLED:'1',KIPURSE_ONRAMP_KEY_FILE:keyFile(),KIPURSE_ONRAMP_HEADLESS:'sandbox'};
-  const e=createEmailSignin({kv:createMemoryKV(),env});
-  const [s,ok]=await e.start('reviewer@sandbox.test','1.1.1.1');
-  assert.equal(s,200);
-  const start=both(ok.message, /验证码是 000000/, /Enter code 000000/);
-  assert.match(start.en, /no email is sent/i);
-  const [b,bad]=await e.start('reviewer@coinbase.com','1.1.1.1');
-  assert.equal(b,400);assert.equal(bad.error,'bad_email');
-  both(bad.message, /@sandbox\.test/, /@sandbox\.test/);
-  const [c,chall]=await e.start('qa@sandbox.test','1.1.1.1');
-  const [w,wrong]=await e.verify('qa@sandbox.test','999999',chall.challengeId);
-  assert.equal(w,401);assert.equal(wrong.error,'bad_code');
-  both(wrong.message, /000000/, /000000/);
-  const off=createEmailSignin({kv:createMemoryKV(),env:{...env,KIPURSE_EMAIL_SIGNIN:'off'}});
-  const [u,un]=await off.start('a@sandbox.test','1.1.1.1');
-  assert.equal(u,503);
-  both(un.message, /仅在沙盒评审模式开放/, /only available in sandbox/i);
-});
-
-test('sandbox_no_mainnet and hosted-onramp messages localize both ways',()=>{
+test('sandbox_no_mainnet message localizes both ways (the email sign-in / email onramp messages went with the feature, t1528)',()=>{
   both(SANDBOX_NO_MAINNET.message, /不能开通主网钱包/, /cannot open a mainnet wallet/);
-  both(EMAIL_ONRAMP_UNAVAILABLE.message, /钱没有动/, /No money moved/);
 });

@@ -145,7 +145,13 @@ final class KIPPQAKeyChangeTests: XCTestCase {
     func w(_ v: Int) -> [UInt8] { BatchVerify.w(UInt64(v)) }
     var heads: [UInt8] = [], tails: [UInt8] = []; let base = rs.count * 32
     for (ok, h) in rs { let d = Hex.decode(h) ?? []; heads += w(base + tails.count)
-      tails += [UInt8](repeating: 0, count: 31) + [ok ? 1 : 0] + w(64) + w(d.count) + d + [UInt8](repeating: 0, count: (32 - d.count % 32) % 32) }
+      // t1587 (decision 299): split into sub-expressions; the one-line sum made the CI compiler give up (type-check time limit). Same bytes.
+      let flag: [UInt8] = [UInt8](repeating: 0, count: 31) + [ok ? 1 : 0]
+      let padLen: Int = (32 - d.count % 32) % 32
+      let pad: [UInt8] = [UInt8](repeating: 0, count: padLen)
+      var item: [UInt8] = flag
+      item += w(64); item += w(d.count); item += d; item += pad
+      tails += item }
     return Hex.encode(w(32) + w(rs.count) + heads + tails)
   }
 

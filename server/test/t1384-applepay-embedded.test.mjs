@@ -26,10 +26,10 @@ test('embedded order: off by default, bad amount, bad wallet, never a pay link f
   r=[403,{errorType:'guest_permission_denied',errorMessage:'embedded mode not enabled'}];const [st,e]=await a.orderEmbedded(W,{amount:20});assert.equal(st,400);assert.equal(e.error,'coinbase_guest_permission_denied');});
 test('launcher: /phone/onramp/applepay/embedded needs a phone session and the Coinbase Verified gate, passes only the session wallet',()=>{
   const s=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../mainnet/mainnet-owner-launch.mjs'),'utf8');
-  assert.match(s,/if\(p==='\/embedded'\)\{if\(!es\)\{const g=await PGATE\(R\.owner/);
+  assert.match(s,/if\(p==='\/embedded'\)\{const g=await PGATE\(R\.owner/);
   assert.match(s,/p==='\/embedded'\)\{ONRLIM\?\?=\(await import\(G\+'src\/v5\/onramp\.mjs'\)\)\.sessionLimiter\(\);if\(!ONRLIM\(w\)\)return j\(429,\{ok:false,error:'rate_limited',noMoneyMoved:true/);
   assert.match(s,/p==='\/embedded'\)\{ONRLIM\?\?=.*const \[st,o\]=await APAY\.orderEmbedded\(w,\{amount:b\?\.amount,clientIp:ip\}\)/);
-  assert.match(s,/const w=es\?es.wallet:R.wallet/);});
+  assert.match(s,/const w=R\.wallet;/);});   // t1528: no email-sandbox wallet
 
 test('t1388: old guest-checkout routes stay closed: 503 "no money moved"; t1475 live hosted session is reachable when not off',()=>{
   const s=readFileSync(join(dirname(fileURLToPath(import.meta.url)),'../mainnet/mainnet-owner-launch.mjs'),'utf8');
