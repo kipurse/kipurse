@@ -558,7 +558,7 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
   const indexed=new Set();const ix=(kind,key,ttlMs,claim=false)=>{if(!key||REG.get(R.wallet)?.retired)return;if(claim){if(!IDX.claim(kind,key,R.wallet,ttlMs))return;}else IDX.set(kind,key,R.wallet,ttlMs);indexed.add(kind+'\u0000'+key);};
   const reindex=()=>{for(const a of agents??[])if(!a.disabled&&a.tokenSha256)ix('agent',a.tokenSha256);const o=S.oauth??{};const nowS=Date.now()/1000;
     for(const m of [o.tokens,o.codes,o.pending,o.refresh])for(const [k,v] of Object.entries(m??{})){const ttl=Number.isFinite(Number(v?.exp))?Math.floor((Number(v.exp)-nowS)*1000):0;if(ttl>0)ix('oauth',k,ttl);}
-    for(const k of Object.keys(o.clients??{}))ix('oauth',k,0,true);const a=PH.active();if(a?.x)ix('phone',a.x);};
+    for(const k of Object.keys(o.clients??{}))if(!k.startsWith('https://'))ix('oauth',k,0,true);/* t1613: a CIMD client_id (https URL) is shared by every wallet that uses that client: never claim it in the global index */const a=PH.active();if(a?.x)ix('phone',a.x);};
   function forgetIdx(kind,key){try{if(IDX.get(kind,key)===String(R.wallet).toLowerCase())IDX.del(kind,key);indexed.delete(kind+'\u0000'+key);}catch{}}
   const unindex=()=>{for(const e of indexed){const [kind,key]=e.split('\u0000');if(IDX.get(kind,key)===String(R.wallet).toLowerCase())IDX.del(kind,key);}indexed.clear();};reindex();
   async function handle(req,res,u,j){

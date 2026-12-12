@@ -3,7 +3,7 @@
 // RFC 7591 dynamic client registration, RFC 7009 revocation. Public clients only (no secrets). Owner consent is required:
 // in the browser (owner cookie + CSRF) or in the iOS app (Face ID) via kipurse://oauth?req=<id>.
 // Tokens/codes are stored only as SHA-256 hashes and never logged.
-import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';import {ipHash} from '../src/v5/store.mjs';
+import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';import {ipHash} from '../src/v5/store.mjs';import {validateCimdClientId,fetchCimdDocument,parseCimdDocument,cimdTtlSeconds} from './cimd.mjs';
 
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const b64url=b=>Buffer.from(b).toString('base64url');
@@ -46,8 +46,10 @@ export function replaceSiriAgent(agents,{kind,clientId,knownIds=new Set(),revoke
 export function cleanClientName(v){const s=String(v??'').normalize('NFC').replace(/[\t\n\r\v\f]+/g,' ').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g,'')
   .replace(/["'`<>\\]/g,'').replace(/\s+/g,' ').trim().slice(0,60).trim();return s||'AI agent';}
 export function mapClient(name){const n=String(name||'').toLowerCase();
-  const rules=[['grok bot','grok-bot'],['grok-bot','grok-bot'],['muse','muse'],['chatgpt','chatgpt'],['openai','chatgpt'],['claude code','claude-code'],['claude','claude-desktop'],['anthropic','claude-desktop'],['grok','grok'],['xai','grok'],['cursor','cursor'],['antigravity','antigravity'],['gemini spark','gemini-spark'],['google gemini','gemini-spark'],['gemini cli','gemini-cli'],['gemini','gemini-cli'],['codex','codex']];
-  for(const [k,v] of rules)if(n.includes(k))return v;return 'custom';}
+  const rules=[['grok bot','grok-bot'],['grok-bot','grok-bot'],['muse','muse'],['chatgpt','chatgpt'],['openai','chatgpt'],['claude code','claude-code'],['claude','claude-desktop'],['anthropic','claude-desktop'],['grok','grok'],['xai','grok'],['cursor','cursor'],['antigravity','antigravity'],['gemini spark','gemini-spark'],['google gemini','gemini-spark'],['gemini cli','gemini-cli'],['gemini','gemini-cli'],['codex','codex'],
+    /* t1613: more AI apps by name; 'zed' / 'vs code' only as whole words (not 'authorized', 'sized') */
+    ['perplexity','perplexity'],['copilot','copilot'],[/\bvs ?code\b/,'copilot'],['windsurf','windsurf'],['codeium','windsurf'],[/\bzed\b/,'zed']];
+  for(const [k,v] of rules)if(typeof k==='string'?n.includes(k):k.test(n))return v;return 'custom';}
 
 /** network 'test' (kit, Sepolia) or 'main' (Base mainnet). On main there is no app/browser owner session on the public host, so the owner
  *  approves by signing ownerMessage() with HIS Base Account (passkey / Face ID); verifyOwner checks it on chain (ERC-1271/6492). */
@@ -63,7 +65,7 @@ export const firstConnectDigest=f=>'0x'+createHash('sha256').update(firstConnect
 const atomicDec=v=>{const b=BigInt(v);const whole=b/1000000n,frac=b%1000000n;if(frac===0n)return whole.toString();return `${whole}.${frac.toString().padStart(6,'0').replace(/0+$/,'')}`;};
 const atomic3=b=>{const ok=v=>/^[1-9]\d*$/.test(String(v??''));if(!ok(b?.single)||!ok(b?.daily)||!ok(b?.total))return null;const s=BigInt(b.single),d=BigInt(b.daily),t=BigInt(b.total);if(s>d||d>t)return null;return {single:s.toString(),daily:d.toString(),total:t.toString()};};
 /** phoneApprover (mainnet): {active:()=>{approver,x,y,fingerprint}|null, onChain:async a=>bool (still an owner of the wallet), verify:(a,digestHex,r,s)=>bool} */
-export function createOAuth({S,save,base,createAgentKey,isAgentLive,caps,spendAuthorization=null,commitSpend=null,everydayView=null,approveExtras=null,onConnected=null,ownerSession,network='test',verifyOwner=null,wallet=null,ownerAddress=null,consentScript=null,phoneApprover=null,log=null,onForget=null,maxClients=Number(process.env.KIPURSE_OAUTH_MAX_CLIENTS??200),clientIdleMs=30*86400e3,maxPending=200,maxFirstPending=5,ownerAuth=null,maxClientsPerIp=Number(process.env.KIPURSE_OAUTH_CLIENTS_PER_IP??20),maxPendingPerIp=Number(process.env.KIPURSE_OAUTH_PENDING_PER_IP??10)}){
+export function createOAuth({S,save,base,createAgentKey,isAgentLive,caps,spendAuthorization=null,commitSpend=null,everydayView=null,approveExtras=null,onConnected=null,ownerSession,network='test',verifyOwner=null,wallet=null,ownerAddress=null,consentScript=null,phoneApprover=null,log=null,onForget=null,maxClients=Number(process.env.KIPURSE_OAUTH_MAX_CLIENTS??200),clientIdleMs=30*86400e3,maxPending=200,maxFirstPending=5,ownerAuth=null,maxClientsPerIp=Number(process.env.KIPURSE_OAUTH_CLIENTS_PER_IP??20),maxPendingPerIp=Number(process.env.KIPURSE_OAUTH_PENDING_PER_IP??10),cimdFetch=null,cimdEnabled=process.env.KIPURSE_CIMD!=='0'}){
   S.oauth??={clients:{},pending:{},codes:{},tokens:{}};let O=S.oauth;
   const RES=()=>base()+'/mcp';
   const hits=new Map(),authHits=new Map(),firstHits=new Map();/* t1275: firstHits = /oauth/first per IP key */// ip -> [count, windowStart]
@@ -82,7 +84,7 @@ export function createOAuth({S,save,base,createAgentKey,isAgentLive,caps,spendAu
   const asm=()=>({issuer:base(),authorization_endpoint:base()+'/oauth/authorize',token_endpoint:base()+'/oauth/token',registration_endpoint:base()+'/oauth/register',
     revocation_endpoint:base()+'/oauth/revoke',response_types_supported:['code'],grant_types_supported:['authorization_code','refresh_token'],
     code_challenge_methods_supported:['S256'],token_endpoint_auth_methods_supported:['none'],scopes_supported:['wallet'],
-    authorization_response_iss_parameter_supported:true});   // t1600 (decision 328): RFC 9207 - every authorization response (code, error, deny) already carries iss=issuer; ChatGPT then uses its official fixed callback
+    authorization_response_iss_parameter_supported:true,...(cimdEnabled?{client_id_metadata_document_supported:true}:{})});   // t1600 (decision 328): RFC 9207 - every authorization response (code, error, deny) already carries iss=issuer; ChatGPT then uses its official fixed callback
   const MAIN=network==='main';
   function ownerMessage(reqId){const p=O.pending[reqId];if(!p)return null;const c=O.clients[p.client_id];let h='';try{h=new URL(p.redirect_uri).host;}catch{}
     return `Kipurse: allow "${c?.name??'AI'}" to connect to my Kipurse wallet ${wallet??''} on Base (chain 8453).\nIt may only use the permissions I already set; new payees still need my signature.\nReturns to: ${h}\nRequest: ${reqId}\nExpires: ${new Date(p.exp*1000).toISOString()}`;}
@@ -123,8 +125,34 @@ export function createOAuth({S,save,base,createAgentKey,isAgentLive,caps,spendAu
     return [201,{client_id:id,client_id_issued_at:Math.floor(Date.now()/1000),client_name:name,redirect_uris:uris,token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],response_types:['code']}];}
 
   /** Validate an authorize request. Returns {err} (render, never redirect) or {req}. */
-  const ERR_EN={'too_many':'Too many connection requests are open. Try again in a few minutes.','未知的客户端（client_id）':'This AI app isn’t registered with your wallet (unknown client).','回调地址不匹配（redirect_uri 必须和注册时完全一致）':'The AI app sent a return address that doesn’t match its registration.'};const errEn=e=>ERR_EN[e]??'The connection request was not valid.';
-  function startAuthorize(q,ipk=null){const c=O.clients[q.get('client_id')||''];if(!c)return {err:'未知的客户端（client_id）'};
+  const ERR_EN={'客户端信息无法验证（client_id 元数据）':'This AI app’s client information could not be verified.','客户端 client_id 无效':'This AI app’s client ID is not valid.','too_many':'Too many connection requests are open. Try again in a few minutes.','未知的客户端（client_id）':'This AI app isn’t registered with your wallet (unknown client).','回调地址不匹配（redirect_uri 必须和注册时完全一致）':'The AI app sent a return address that doesn’t match its registration.'};const errEn=e=>ERR_EN[e]??'The connection request was not valid.';
+  /* t1613: Client ID Metadata Documents. An https client_id is resolved (fetched + validated, SSRF-safe, see kit/cimd.mjs) into the SAME
+     O.clients record shape DCR uses (plus cimd:true / cimdExp), so authorize, tokens, refresh, revoke, stop-AI and reconnect behave identically.
+     The record is only trusted while cimdExp is in the future; after that the document is fetched again (fail closed). */
+  const CIMD_ERR='客户端信息无法验证（client_id 元数据）',CIMD_BAD='客户端 client_id 无效';
+  const cimdFailUntil=new Map(),cimdInflight=new Map();let cimdActive=0;const CIMD_MAX_ACTIVE=4;
+  const cimdLive=c=>!!c&&c.cimd===true&&cimdEnabled&&Number(c.cimdExp)>Date.now();
+  async function resolveCimd(clientId,ipk=null){
+    if(!cimdEnabled)return {err:'未知的客户端（client_id）'};
+    const v=validateCimdClientId(clientId);if(!v.ok){try{log?.('cimd_refused',{reason:v.reason});}catch{}return {err:CIMD_BAD};}
+    const cur=O.clients[clientId];if(cimdLive(cur))return {ok:true};
+    if(cur&&!cur.cimd)return {err:CIMD_BAD};
+    if((cimdFailUntil.get(clientId)??0)>Date.now())return {err:CIMD_ERR};
+    if(cimdInflight.has(clientId))return cimdInflight.get(clientId);
+    if(cimdActive>=CIMD_MAX_ACTIVE)return {err:CIMD_ERR};
+    const run=(async()=>{cimdActive++;try{
+      const fetcher=cimdFetch??(u=>fetchCimdDocument(u));const r=await fetcher(v.url.href);
+      if(!r||r.status!==200||typeof r.body!=='string'||r.body.length>16384)throw Error('cimd_bad_response');
+      const pd=parseCimdDocument(clientId,r.body,{validRedirect,cleanName:cleanClientName,host:v.host});if(!pd.ok)throw Error('cimd_'+pd.reason);
+      const now=Date.now(),exp=now+cimdTtlSeconds(r.cacheControl)*1000;
+      const c0=O.clients[clientId];
+      if(!c0){if(gc())save();if(!clientRoom(ipk))return {err:'too_many'};}   // same wallet / per-IP caps as DCR
+      O.clients[clientId]={...(c0??{}),name:pd.name,redirect_uris:pd.redirect_uris,created:c0?.created??now,cimd:true,cimdExp:exp,...(!c0&&ipk?{ipk}:{})};save();
+      try{log?.('cimd_resolved',{});}catch{}return {ok:true};
+    }catch(e){if(cimdFailUntil.size>500)cimdFailUntil.clear();cimdFailUntil.set(clientId,Date.now()+60000);try{log?.('cimd_failed',{reason:String(e?.message??e).replace(/[^a-z0-9_]/gi,'').slice(0,40)});}catch{}return {err:CIMD_ERR};
+    }finally{cimdActive--;cimdInflight.delete(clientId);}})();
+    cimdInflight.set(clientId,run);return run;}
+  function startAuthorize(q,ipk=null){const c=O.clients[q.get('client_id')||''];if(!c||(c.cimd&&!cimdLive(c)))return {err:'未知的客户端（client_id）'};
     const ru=q.get('redirect_uri')||(c.redirect_uris.length===1?c.redirect_uris[0]:'');if(!c.redirect_uris.some(r=>redirectMatches(r,ru)))return {err:'回调地址不匹配（redirect_uri 必须和注册时完全一致）'};
     const back=(e)=>{const u=new URL(ru);u.searchParams.set('error',e);if(q.get('state'))u.searchParams.set('state',q.get('state'));u.searchParams.set('iss',base());return {redirect:u.toString()};};
     if(q.get('response_type')!=='code')return back('unsupported_response_type');
@@ -342,7 +370,8 @@ const [c,b]=beginFirst(await readBody(req),ipKey(ip));json(c,b);return true;}
     const nonce=rnd(12);const html=(code,body)=>{res.writeHead(code,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-frame-options':'DENY','referrer-policy':'no-referrer',
       'content-security-policy':`default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'${MAIN?" https:; frame-src https://keys.coinbase.com":''}; form-action 'self' https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'`});res.end(body);};
     if(p==='/oauth/authorize'&&req.method==='GET'){if(bump(authHits,ip,Number(process.env.KIPURSE_OAUTH_AUTHORIZE_PER_MIN??10))){json(429,{error:'slow_down'},{'retry-after':'60'});return true;}   // t1265: each GET can open a request
-      const r=startAuthorize(u.searchParams,ipKey(ip));
+      const cidq=u.searchParams.get('client_id')||'';const cr=/^https:\/\//i.test(cidq)?await resolveCimd(cidq,ipKey(ip)):null;   // t1613 CIMD
+      const r=cr?.err?{err:cr.err}:startAuthorize(u.searchParams,ipKey(ip));
       if(r.err){const en=(()=>{const q=new URL(req.url,'http://x').searchParams.get('lang');return q==='zh'||q==='en'?q==='en':!/^\s*zh/i.test(String(req.headers['accept-language']??''));})();const tt=en?'Can’t connect':'无法连接';html(400,page(tt,`<div class=mk>K</div><div class=t>${tt}</div><p class=s>${esc(en?errEn(r.err):r.err)}</p><p class=muted>${en?'Go back to your AI app and start the connection again.':'请回到 AI 应用重新连接。'}</p>`,nonce));return true;}
       if(r.redirect){res.writeHead(302,{location:r.redirect});res.end();return true;}
       if(r.used){const en=(()=>{const q=new URL(req.url,'http://x').searchParams.get('lang');return q==='zh'||q==='en'?q==='en':!/^\s*zh/i.test(String(req.headers['accept-language']??''));})();html(200,page(en?'Already connected':'已经连接',`<div class=mk>K</div><div class=t>${en?'Already connected':'这个连接已经完成'}</div><p class=s>${en?'Go back to '+esc(r.client.name)+'. To connect again, start over in your AI.':'请回到 '+esc(r.client.name)+'。如需重新连接，请在 AI 里重新开始。'}</p>`,nonce));return true;}
@@ -358,5 +387,5 @@ const [c,b]=beginFirst(await readBody(req),ipKey(ip));json(c,b);return true;}
   function revokeAll(){for(const t of ['clients','pending','codes','tokens'])for(const k of Object.keys(O[t]))drop(t,k);save();}
   function rebind(o){O=o;}
   const clientCount=()=>Object.keys(O.clients).length;
-  return {phonePrepare,phoneDecide,ownerMessage,revokeAll,rebind,clientCount,gc,handle,challenge,agentForAccess,accessStatus,revokeAgent,decide,pendingList,mapClient,prm,asm};
+  return {resolveCimd,phonePrepare,phoneDecide,ownerMessage,revokeAll,rebind,clientCount,gc,handle,challenge,agentForAccess,accessStatus,revokeAgent,decide,pendingList,mapClient,prm,asm};
 }

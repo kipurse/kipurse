@@ -15,7 +15,7 @@ test('AS metadata: RFC 9207 advertised, issuer == protected-resource authorizati
   assert.equal(a.authorization_response_iss_parameter_supported,true);assert.equal(a.issuer,B);assert.deepEqual(r.authorization_servers,[a.issuer]);
   assert.ok(a.registration_endpoint&&a.authorization_endpoint&&a.token_endpoint);assert.ok(a.response_types_supported.includes('code'));
   assert.deepEqual(a.code_challenge_methods_supported,['S256']);assert.ok(a.grant_types_supported.includes('refresh_token'));
-  assert.equal(a.client_id_metadata_document_supported,undefined,'CIMD not claimed (not implemented)');});
+  assert.equal(a.client_id_metadata_document_supported,true,'t1613: CIMD implemented (kit/cimd.mjs)');});
 test('official callbacks register via DCR; lookalikes and non-https refused; ChatGPT named and mapped',async()=>{
   for(const u of ['https://chatgpt.com/connector_platform_oauth_redirect','https://chatgpt.com/connector/oauth/abc123','https://oauth-redirect.googleusercontent.com/r/x','https://oauth-redirect-sandbox.googleusercontent.com/a/x'])assert.ok(validRedirect(u),u);
   for(const u of ['http://chatgpt.com/connector_platform_oauth_redirect','https://chatgpt.com/cb#frag','javascript:alert(1)','https://u:p@chatgpt.com/x'])assert.ok(!validRedirect(u),u);
