@@ -15,6 +15,12 @@ enum MainnetSession {
     }
   }
   private static let svc = "com.kipurse.mainnet.read-session"
+  /// t1591: why the last sign-in was refused as "not this wallet's signer" (public fingerprints only). Reset at each sign-in.
+  static var lastUnboundNote: String?
+  private static func unboundNote(key: SecKey, code: Int) async -> String {
+    let server = (await PhoneKey.status())?["fingerprint"] as? String
+    return SessionErrorCopy.unboundText(localFP: PhoneKey.fingerprint(key), serverFP: server, code: code)
+  }
   static func load() -> String? {
     if DemoGuard.active { return nil }   // demo never reads the real session
     var out: CFTypeRef?
@@ -34,9 +40,10 @@ enum MainnetSession {
 
   /// Face ID (Secure Enclave) once; returns a fresh read token.
   static func signIn(context: LAContext? = nil) async throws -> String {
+    lastUnboundNote = nil
     guard let k = PhoneKey.existing(context: context) else { throw Failure.noKey }
     // 404 (no wallet knows this key) / 403 not_phone_signer / 409 no_phone_signer: this phone isn't bound -> the bind card, never a bare retry
-    func bound<R>(_ f: () async throws -> R) async throws -> R { do { return try await f() } catch let e as NSError where e.domain == "kipurse" && [403, 404, 409].contains(e.code) { throw Failure.unbound } }
+    func bound<R>(_ f: () async throws -> R) async throws -> R { do { return try await f() } catch let e as NSError where e.domain == "kipurse" && [403, 404, 409].contains(e.code) { lastUnboundNote = await unboundNote(key: k, code: e.code); throw Failure.unbound } }
     if Operator.wallet.isEmpty { guard CoinbaseIdentity.verified() else { throw Failure.needsSignIn }; try await bound { try await WalletDiscovery.find(key: k, reusesUnlock: context != nil) } }   // never from a leftover key before Sign in with Coinbase
     let c = try await bound { try await PhoneKey.post("phone/session/challenge", [:]) }
     guard let nonce = c["nonce"] as? String, Mainnet.validNonce(nonce) else { throw Failure.server(L("服务器回应不对")) }
@@ -93,7 +100,9 @@ enum MainnetSession {
   /// t1156: calm text for a session save that did not go through (decision 75). Network wording only for real network errors.
   static func saveErrorText(_ error: Error) -> String {
     if let f = error as? Failure {
-      switch f { case .noKey: return SessionErrorCopy.text(.noApprovalKey); default: return f.errorDescription ?? SessionErrorCopy.text(.network) }
+      switch f { case .noKey: return SessionErrorCopy.text(.noApprovalKey)
+                 case .unbound: return lastUnboundNote ?? f.errorDescription ?? SessionErrorCopy.text(.network)   // t1591: the specific reason, not a bare title
+                 default: return f.errorDescription ?? SessionErrorCopy.text(.network) }
     }
     return SessionErrorCopy.text(SessionErrorCopy.kind(error))
   }
@@ -473,6 +482,7 @@ struct MainLimitsView: View {
       let caps = await m.confirmedCaps()
       guard AILimitGate.allowsContinue(single: evSingle, daily: evDaily, term: evTerm, caps: caps) else {
         if case .unreadable = caps { evMsg = T("连不上网络，请稍后再试。", "Can't connect. Please try again.") }
+        else { evMsg = T(EverydayLimits.aboveWalletZh, EverydayLimits.aboveWalletEn) }   // t1591: never a silent return
         return }
       AIConnect.pendingAmounts = AISpendLimits.Saved(single: a, daily: b, term: t)
       onAuthorized?()
@@ -486,6 +496,7 @@ struct MainLimitsView: View {
     let freshCaps = await m.confirmedCaps()
     guard AILimitGate.allowsContinue(single: evSingle, daily: evDaily, term: evTerm, caps: freshCaps) else {
       if case .unreadable = freshCaps { evMsg = T("连不上网络，请稍后再试。", "Can't connect. Please try again.") }
+      else { evMsg = T(EverydayLimits.aboveWalletZh, EverydayLimits.aboveWalletEn) }   // t1591: never a silent return
       return }
     #if DEBUG
     if CommandLine.arguments.contains("-kpAIAuthFail") {
@@ -523,7 +534,7 @@ struct MainLimitsView: View {
       } else {
         evMsg = (j["error"] as? String) == "above_floor" ? T(EverydayLimits.aboveWalletZh, EverydayLimits.aboveWalletEn) : T("没有保存，请稍后再试。", "Not saved. Try again later.")
       }
-    } catch { evMsg = MainnetSession.saveErrorText(error) }   // t1156
+    } catch { evMsg = MainnetSession.saveErrorText(error); m.toast = evMsg }   // t1156; t1591: toast too, the small line was missed
   }
   var body: some View {
     ScrollView {

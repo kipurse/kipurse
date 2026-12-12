@@ -8,7 +8,7 @@ test('launch: no keeper file -> markSettledInline + permitAtCap (vault pays in U
   assert.doesNotMatch(s,/v55_keeper_missing/);});
 test('engine: x402 success -> markSettledOne through the vault writer; every op of a permitAtCap wallet asks for a cap-sized permit',()=>{
   const s=rd('src/v5/engine.mjs');
-  assert.match(s,/if\(second\.ok&&cfg\.markSettledInline===true\)pendingClose\.push\(markSettledOne\(r\.digest,r\.auth\)/);
+  assert.match(s,/if\(second\.ok&&\(cfg\.markSettledInline===true\|\|\(cfg\.markSettledInline!==false&&typeof cfg\.afterX402Settled!=='function'\)\)\)pendingClose\.push\(markSettledOne\(r\.digest,r\.auth\)/);
   assert.match(s,/uow\.write\(fn,args,\{\.\.\.o,\.\.\.\(cfg\.permitAtCap===true\?\{permitAtCap:true\}:\{\}\)/);
   assert.match(s,/const tx=await write\('markSettled',\[\[digest\]\]/);});
 test('userop: cap-sized permit only when the vault has maxGasPerOp of FREE USDC (balance - reservedTotal); never above the owner cap',()=>{

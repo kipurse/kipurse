@@ -54,3 +54,63 @@ final class PhoneEnrollCopyTests: XCTestCase {
     XCTAssertEqual(PhoneEnrollCopy.line(http("needs_usdc", status: 400)), "The Kipurse wallet doesn't have enough USDC for the fee to turn on Face ID approvals.")
   }
 }
+
+/// t1594 (decision 320): the server's 401 sign_in_first has its own sentence and is the only error that offers "sign in again".
+final class T1594SignInFirstTests: XCTestCase {
+  override func tearDown() { Loc.override = nil }
+  private func http(_ code: String, status: Int) -> NSError { ServerText.error(["error": code], status: status) }
+
+  func testSignInFirstHasItsOwnSentenceAndNeedsASignIn() {
+    Loc.override = "zh"
+    let e = http("sign_in_first", status: 401)
+    XCTAssertTrue(PhoneEnrollCopy.needsCoinbaseSignIn(e))
+    XCTAssertEqual(PhoneEnrollCopy.line(e), PhoneEnrollCopy.signInFirstZH)
+    XCTAssertNotEqual(PhoneEnrollCopy.line(e), PhoneEnrollCopy.loginZH)
+    Loc.override = "en"
+    XCTAssertEqual(PhoneEnrollCopy.line(e), PhoneEnrollCopy.signInFirstEN)
+  }
+
+  func testOtherErrorsNeverOfferTheSignInButton() {
+    Loc.override = "zh"
+    for (c, s) in [("unauthorized", 401), ("invalid_token", 401), ("phone_session_required", 401), ("sign_in_first", 400), ("sign_in_first", 500), ("needs_usdc", 402), ("bad_key", 400)] {
+      XCTAssertFalse(PhoneEnrollCopy.needsCoinbaseSignIn(http(c, status: s)), "\(c) \(s)")
+    }
+    XCTAssertFalse(PhoneEnrollCopy.needsCoinbaseSignIn(URLError(.notConnectedToInternet)))
+    XCTAssertFalse(PhoneEnrollCopy.needsCoinbaseSignIn(NSError(domain: "kipurse", code: 401)))
+    // the generic 401 line is unchanged
+    XCTAssertEqual(PhoneEnrollCopy.line(http("unauthorized", status: 401)), PhoneEnrollCopy.loginZH)
+    XCTAssertEqual(PhoneEnrollCopy.line(NSError(domain: "kipurse", code: 401)), PhoneEnrollCopy.loginZH)
+  }
+
+  func testSignInFirstSentenceIsPlainAndPromisesNothingExtra() {
+    for t in [PhoneEnrollCopy.signInFirstZH, PhoneEnrollCopy.signInFirstEN] {
+      XCTAssertFalse(t.contains("sign_in_first")); XCTAssertFalse(t.isEmpty)
+    }
+    XCTAssertTrue(PhoneEnrollCopy.signInFirstZH.contains("Coinbase")); XCTAssertTrue(PhoneEnrollCopy.signInFirstZH.contains("钱没有动"))
+  }
+}
+
+/// t1594 (Claude #214 b): the key the sign-in names and the key enroll posts are the same, even with two local keys and no remembered fingerprint.
+final class T1594KeyChoiceTests: XCTestCase {
+  func testTwoKeysNoRememberedFingerprintPicksTheFirstDeterministically() {
+    XCTAssertEqual(PhoneKeyChoice.index(fingerprints: ["A", "B"], remembered: nil), 0)
+    XCTAssertEqual(PhoneKeyChoice.index(fingerprints: ["A", "B"], remembered: "ZZZ"), 0)
+  }
+  func testAfterAlignmentSignInAndEnrollAgreeWhateverTheKeychainOrder() {
+    // sign-in names the key picked now; alignForSignIn remembers it; enroll later picks with that remembered value
+    for order in [["A", "B"], ["B", "A"]] {
+      let picked = order[PhoneKeyChoice.index(fingerprints: order, remembered: nil)!]
+      for later in [["A", "B"], ["B", "A"]] {
+        XCTAssertEqual(later[PhoneKeyChoice.index(fingerprints: later, remembered: picked)!], picked, "\(order) -> \(later)")
+      }
+    }
+  }
+  func testOneKeyEmptyAndUnknownFingerprint() {
+    XCTAssertNil(PhoneKeyChoice.index(fingerprints: [], remembered: "A"))
+    XCTAssertEqual(PhoneKeyChoice.index(fingerprints: ["A"], remembered: "B"), 0)
+    XCTAssertEqual(PhoneKeyChoice.index(fingerprints: [nil, "B"], remembered: "B"), 1)
+  }
+  func testSiriNoteIsThereAndPlain() {
+    XCTAssertTrue(PhoneEnrollCopy.signInAgainNoteZH.contains("Siri")); XCTAssertTrue(PhoneEnrollCopy.signInAgainNoteZH.contains("钱"))
+  }
+}

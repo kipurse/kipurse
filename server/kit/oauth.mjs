@@ -14,7 +14,7 @@ export const ACCESS_TTL=3600,REFRESH_TTL=30*86400,CODE_TTL=600,REQ_TTL=600;
 /** Exact custom-scheme callbacks of agents we list (Grok Bot registers this one next to its https + loopback callbacks). */
 export const CUSTOM_REDIRECTS=new Set(['cursor://anysphere.cursor-mcp/oauth/callback']);
 /** Grok Bot's DCR callbacks identify it even when its client_name is generic. */
-/** Gemini Spark (Gemini app custom connected apps) registers Google's OAuth redirector as its callback. */
+/** Gemini app custom connected apps (also used by Tasks in Gemini, formerly Gemini Spark; renamed 2026-11-17) register Google's OAuth redirector as their callback. */
 export const isGeminiSparkRegistration=uris=>Array.isArray(uris)&&uris.some(u=>{try{const x=new URL(u);return x.protocol==='https:'&&/^oauth-redirect(-sandbox|-test)?\.googleusercontent\.com$/.test(x.hostname);}catch{return false;}});
 export const isGrokBotRegistration=uris=>Array.isArray(uris)&&uris.some(u=>u==='https://www.cursor.com/agents/mcp/oauth/callback'||CUSTOM_REDIRECTS.has(u));
 /** Exact match, except loopback http callbacks match on any port (RFC 8252 §7.3; Claude Code / Codex use ephemeral ports). */
@@ -76,12 +76,13 @@ export function createOAuth({S,save,base,createAgentKey,isAgentLive,caps,spendAu
   const liveClients=()=>{const live=new Set();for(const t of ['pending','codes','tokens'])for(const v of Object.values(O[t]))if(v?.client_id)live.add(v.client_id);return live;};
   function gcClients(){const n=Date.now(),live=liveClients();
     let ch=false;for(const [id,c] of Object.entries(O.clients))if(!live.has(id)&&n-Number(c.used??c.created??0)>clientIdleMs){drop('clients',id);ch=true;}return ch;}
-  function gc(){const n=Date.now()/1000;let ch=false;for(const t of ['pending','codes','tokens'])for(const [k,v] of Object.entries(O[t]))if(v.exp<n){drop(t,k);ch=true;}if(gcClients())ch=true;return ch;}
+  function gc(){const n=Date.now()/1000;let ch=false;for(const t of ['pending','codes','tokens','usedRefresh'])for(const [k,v] of Object.entries(O[t]??{}))if(v.exp<n){drop(t,k);ch=true;}if(gcClients())ch=true;return ch;}
 
   const prm=()=>({resource:RES(),authorization_servers:[base()],bearer_methods_supported:['header'],scopes_supported:['wallet'],resource_name:'Kipurse AI 钱包'});
   const asm=()=>({issuer:base(),authorization_endpoint:base()+'/oauth/authorize',token_endpoint:base()+'/oauth/token',registration_endpoint:base()+'/oauth/register',
     revocation_endpoint:base()+'/oauth/revoke',response_types_supported:['code'],grant_types_supported:['authorization_code','refresh_token'],
-    code_challenge_methods_supported:['S256'],token_endpoint_auth_methods_supported:['none'],scopes_supported:['wallet']});
+    code_challenge_methods_supported:['S256'],token_endpoint_auth_methods_supported:['none'],scopes_supported:['wallet'],
+    authorization_response_iss_parameter_supported:true});   // t1600 (decision 328): RFC 9207 - every authorization response (code, error, deny) already carries iss=issuer; ChatGPT then uses its official fixed callback
   const MAIN=network==='main';
   function ownerMessage(reqId){const p=O.pending[reqId];if(!p)return null;const c=O.clients[p.client_id];let h='';try{h=new URL(p.redirect_uri).host;}catch{}
     return `Kipurse: allow "${c?.name??'AI'}" to connect to my Kipurse wallet ${wallet??''} on Base (chain 8453).\nIt may only use the permissions I already set; new payees still need my signature.\nReturns to: ${h}\nRequest: ${reqId}\nExpires: ${new Date(p.exp*1000).toISOString()}`;}
@@ -117,7 +118,7 @@ export function createOAuth({S,save,base,createAgentKey,isAgentLive,caps,spendAu
     /* t1265: at most maxClients registrations per wallet. At the cap the oldest client that has never been used (no token, code or request)
        and is older than 10 minutes makes room; only when every slot is in use is the registration refused (so a burst cannot lock DCR). */
     if(gc())save();if(!clientRoom(ipk))return [429,{error:'too_many_clients',error_description:'too many registered clients for this wallet; try again later'}];
-    let name=cleanClientName(body.client_name);if(isGrokBotRegistration(uris)&&!/grok bot/i.test(name))name='Grok Bot';else if(isGeminiSparkRegistration(uris))name='Gemini Spark';else if(uris.some(x=>{try{const h=new URL(x).hostname;return h==='muse.ai'||h.endsWith('.muse.ai');}catch{return false;}})&&!/muse/i.test(name))name='Muse';const id='kpc_'+rnd(16);
+    let name=cleanClientName(body.client_name);if(isGrokBotRegistration(uris)&&!/grok bot/i.test(name))name='Grok Bot';else if(isGeminiSparkRegistration(uris))name='Google Gemini';/* t1600: Google renamed Gemini Spark to Tasks in Gemini; card id stays gemini-spark (mapClient 'google gemini') */else if(uris.some(x=>{try{const h=new URL(x).hostname;return h==='muse.ai'||h.endsWith('.muse.ai');}catch{return false;}})&&!/muse/i.test(name))name='Muse';const id='kpc_'+rnd(16);
     O.clients[id]={name,redirect_uris:uris,created:Date.now(),...(ipk?{ipk}:{})};save();
     return [201,{client_id:id,client_id_issued_at:Math.floor(Date.now()/1000),client_name:name,redirect_uris:uris,token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],response_types:['code']}];}
 
@@ -145,8 +146,9 @@ export function createOAuth({S,save,base,createAgentKey,isAgentLive,caps,spendAu
     O.codes[sha(code)]={client_id:p.client_id,redirect_uri:p.redirect_uri,challenge:p.challenge,agentId,exp:Date.now()/1000+CODE_TTL};
     u.searchParams.set('code',code);p.codeHash=sha(code);p.codeExp=Date.now()/1000+CODE_TTL;p.status='approved';p.redirect=u.toString();save();return p.redirect;}
 
-  function issue(client_id,agentId){const at=rnd(32),rt=rnd(32),n=Date.now()/1000;if(O.clients[client_id])O.clients[client_id].used=Date.now();
-    O.tokens[sha(at)]={type:'access',client_id,agentId,exp:n+ACCESS_TTL};O.tokens[sha(rt)]={type:'refresh',client_id,agentId,exp:n+REFRESH_TTL,at:sha(at)};save();/* t1280 (decision 140): the refresh token remembers its access token, so rotating ends the old one */
+  /* t1610 (b) decision 334: every token carries its connection family (fam); a refresh rotation keeps it, a new code grant starts a new one. */
+  function issue(client_id,agentId,fam=rnd(12)){const at=rnd(32),rt=rnd(32),n=Date.now()/1000;if(O.clients[client_id])O.clients[client_id].used=Date.now();
+    O.tokens[sha(at)]={type:'access',client_id,agentId,fam,exp:n+ACCESS_TTL};O.tokens[sha(rt)]={type:'refresh',client_id,agentId,fam,exp:n+REFRESH_TTL,at:sha(at)};save();/* t1280 (decision 140): the refresh token remembers its access token, so rotating ends the old one */
     return {access_token:at,token_type:'Bearer',expires_in:ACCESS_TTL,refresh_token:rt,scope:'wallet'};}
 
   function token(b){const bad=(e,d)=>[400,{error:e,error_description:d}];gc();
@@ -156,9 +158,12 @@ export function createOAuth({S,save,base,createAgentKey,isAgentLive,caps,spendAu
       if(!pkceOk(b.code_verifier,c.challenge))return bad('invalid_grant','PKCE verification failed');
       if(!isAgentLive(c.agentId))return bad('invalid_grant','agent key revoked');
       return [200,issue(c.client_id,c.agentId)];}
-    if(b.grant_type==='refresh_token'){const k=sha(String(b.refresh_token||''));const t=O.tokens[k];
+    if(b.grant_type==='refresh_token'){const k=sha(String(b.refresh_token||''));const t=O.tokens[k];const used=(O.usedRefresh??={})[k];
+      /* t1610 (b) decision 334 (RFC 9700 §4.14.2): an already-rotated refresh token came back = it may be stolen -> end EVERY token of that connection; the AI must reconnect */
+      if(!t&&used){let n=0;for(const [kk,x] of Object.entries(O.tokens))if(used.fam?x.fam===used.fam:(x.client_id===used.client_id&&x.agentId===used.agentId)){drop('tokens',kk);n++;}delete O.usedRefresh[k];save();try{log?.('oauth_refresh_reuse',{revoked:n});}catch{}
+        return bad('invalid_grant','refresh token was already used: every token of this connection has been ended; reconnect');}
       if(!t||t.type!=='refresh'||t.exp<Date.now()/1000||t.client_id!==b.client_id||!isAgentLive(t.agentId))return bad('invalid_grant','refresh token invalid');
-      drop('tokens',k);if(t.at&&O.tokens[t.at]?.type==='access')drop('tokens',t.at);return [200,issue(t.client_id,t.agentId)];}// rotation (t1280: the previous access token ends too)
+      drop('tokens',k);if(t.at&&O.tokens[t.at]?.type==='access')drop('tokens',t.at);O.usedRefresh[k]={client_id:t.client_id,agentId:t.agentId,fam:t.fam??null,exp:t.exp};return [200,issue(t.client_id,t.agentId,t.fam??undefined)];}// rotation (t1280: the previous access token ends too)
     return bad('unsupported_grant_type','use authorization_code or refresh_token');}
 
   function revoke(b){drop('tokens',sha(String(b.token||'')));save();return [200,{}];}

@@ -334,7 +334,11 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     if(row&&BigInt(row.amount)!==amount&&['claimed','submitted','prepared','paid'].includes(row.state))R.push('price_changed');
     if(!R.length&&n.mode!=='x402_redirect'){const call=buildCall(n,id,s.cnow,ownerApproval,networkFee);
       try{await c.pub.simulateContract({address:cfg.adapter,abi:v5Abi,functionName:call.functionName,args:call.args,account:execAddr});simulation='ok';}
-      catch(e){simulation='revert: '+scrubUrls(e?.shortMessage??e?.message).split('\n').find(l=>/reverted|reason/i.test(l))?.trim()?.slice(0,160);R.push('simulation_reverted');}}
+      catch(e){/* t1610 F2 (decision 334): a settled-but-unclosed x402 reservation (or an expired unused one) makes payDirect revert. Close ONLY those
+           (markSettled = already paid on the token; reclaim = expired, money back to the wallet), then simulate once more. Nothing else changes. */
+        let healed=false;if(cfg.healSettledOnRevert!==false&&typeof cfg.afterX402Settled!=='function'&&Date.now()-healAt>=(cfg.healCooldownMs??300e3)){healAt=Date.now();/* Claude #225: at most once per 5 min per wallet */try{healed=(await settleRoutine()).some(x=>x.state==='marked'||x.state==='reclaimed');}catch{}}
+        let e2=e;if(healed){try{await c.pub.simulateContract({address:cfg.adapter,abi:v5Abi,functionName:call.functionName,args:call.args,account:execAddr});simulation='ok_after_settle';e2=null;}catch(x){e2=x;}}
+        if(e2){simulation='revert: '+scrubUrls(e2?.shortMessage??e2?.message).split('\n').find(l=>/reverted|reason/i.test(l))?.trim()?.slice(0,160);R.push('simulation_reverted');}}}
     const uniq=[...new Set(R)];
     const needsOwnerApproval=n.mode!=='signed'&&!approved&&uniq.length>0&&uniq.every(isOwnerApprovable);
     return j({...(gasMode==='f2'?{gasMode,warning:F2_WARNING}:{}),canPay:uniq.length===0,reasons:uniq,needsOwnerApproval,tier:r.tier,merchant:directory(n)?.id??(r.merchant??null),
@@ -1178,7 +1182,9 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     ledger.update(r.purchaseKey,agentId,second.ok?{state:'paid',settle_tx:settlement?.transaction??null,result:{...out,vault:r.vault,digest:r.digest}}:{state:'prepared',result:{...r,merchantResponse:out}});
     // ONE sponsored tx per x402 payment: no inline markSettled. Fees wait in the adapter until settleRoutine closes reservations in a batch.
     // t1252 (decision 121, V5.5): markSettledInline = the VAULT closes it with its own USDC-gas UserOp (Circle uses the allowance the cap-sized prepare permit left)
-    if(second.ok&&cfg.markSettledInline===true)pendingClose.push(markSettledOne(r.digest,r.auth).then(x=>{try{cfg.obs?.log?.('x402_mark_settled',{state:x?.state});}catch{}return x;}).catch(e=>{try{cfg.obs?.log?.('x402_mark_settled',{state:'error',error:String(e?.shortMessage??e?.message??e).slice(0,120)});}catch{}}));
+    /* t1610 F2 (decision 334): EVERY suite closes its settled x402 reservation right away (the adapter refuses payDirect while a settled reservation is still
+       counted in the vault's reserve). Off only with markSettledInline:false, or when an explicit V5.5 keeper (afterX402Settled) does it instead. */
+    if(second.ok&&(cfg.markSettledInline===true||(cfg.markSettledInline!==false&&typeof cfg.afterX402Settled!=='function')))pendingClose.push(markSettledOne(r.digest,r.auth).then(x=>{try{cfg.obs?.log?.('x402_mark_settled',{state:x?.state});}catch{}return x;}).catch(e=>{try{cfg.obs?.log?.('x402_mark_settled',{state:'error',error:String(e?.shortMessage??e?.message??e).slice(0,120)});}catch{}}));
     // t1250 V5.5 (R2-02; cfg.afterX402Settled is set only when KIPURSE_V55=1): markSettled right away from an ORDINARY account, because the vault's
     // gas permits stay refused until the settled reservation leaves its cached reserve. Never blocks or changes this answer.
     if(second.ok&&typeof cfg.afterX402Settled==='function')pendingClose.push(Promise.resolve().then(()=>cfg.afterX402Settled({digest:r.digest,auth:r.auth,vault:r.vault})).catch(()=>{}));
@@ -1234,11 +1240,16 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     const o=gas.outstanding(p.account);const applied=paid<o?paid:o;gas.applyRecovery(p.account,applied,txHash);
     return {state:'recorded',paid:paid.toString(),applied:applied.toString(),outstanding:gas.outstanding(p.account).toString()};
   }
+  /* t1610 decision 334 (Claude #225): closed x402 reservations are remembered (closing is final on chain), so settleRoutine stops re-reading them; healAt = the
+     self-heal cooldown. The purchase row's own state is NOT changed (receipts and duplicate checks keep reading 'paid'). */
+  let healAt=0;try{ledger.db.exec(`CREATE TABLE IF NOT EXISTS x402_closed(digest TEXT PRIMARY KEY, at INTEGER NOT NULL)`);}catch{}
+  const isClosed=d=>{try{return !!ledger.db.prepare(`SELECT 1 FROM x402_closed WHERE digest=?`).get(String(d).toLowerCase());}catch{return false;}};
+  const noteClosed=d=>{try{ledger.db.prepare(`INSERT OR IGNORE INTO x402_closed(digest,at) VALUES(?,?)`).run(String(d).toLowerCase(),Date.now());}catch{}};
   /** markSettled one reservation once the facilitator's transferWithAuthorization landed. Anyone may call it on chain. */
   async function markSettledOne(digest,auth,{waitTries=10,waitMs=2000}={}){
     for(let i=0;i<waitTries;i++){if(await rd('authorizationState',[auth.from,auth.nonce],cfg.token))break;if(i===waitTries-1)return {digest,state:'not_settled_yet'};await new Promise(z=>setTimeout(z,waitMs));}
-    const rs=await rd('reservations',[digest]);if(!rs[4])return {digest,state:'already_closed'};
-    const tx=await write('markSettled',[[digest]],{label:'markSettled:'+digest});return {digest,state:'marked',txHash:tx.hash};
+    const rs=await rd('reservations',[digest]);if(!rs[4]){noteClosed(digest);return {digest,state:'already_closed'};}
+    const tx=await write('markSettled',[[digest]],{label:'markSettled:'+digest});noteClosed(digest);return {digest,state:'marked',txHash:tx.hash};
   }
   /** ROUTINE (code only, no scheduler): close every open x402 reservation this ledger knows about.
    *  settled on the token -> ONE batched markSettled([...]) for all of them (fees move to accruedFees; after FEE_CLAIM_WINDOW
@@ -1248,7 +1259,8 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     const now=nowS??await chainNow();const out=[];const toMark=[];
     for(const row of ledger.list().filter(r=>['prepared','paid'].includes(r.state)&&r.result)){
       let res;try{res=JSON.parse(row.result);}catch{continue;}if(res.float)continue;const digest=res.digest??res.result?.digest;const auth=res.auth;if(!digest||!auth)continue;
-      const rs=await rd('reservations',[digest]);if(!rs[4]){out.push({key:row.purchase_key,digest,state:'closed'});continue;}
+      if(isClosed(digest)){out.push({key:row.purchase_key,digest,state:'closed'});continue;}/* t1610 Claude #225: a reservation seen closed is never read again */
+      const rs=await rd('reservations',[digest]);if(!rs[4]){noteClosed(digest);out.push({key:row.purchase_key,digest,state:'closed'});continue;}
       const used=await rd('authorizationState',[auth.from,auth.nonce],cfg.token);
       if(used){toMark.push({key:row.purchase_key,digest});continue;}
       try{
@@ -1259,7 +1271,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     }
     for(let i=0;i<toMark.length;i+=maxBatch){const part=toMark.slice(i,i+maxBatch);
       try{const tx=await write('markSettled',[part.map(x=>x.digest)],{label:'markSettled:batch:'+part.length});
-        for(const x of part){ledger.db.prepare(`UPDATE purchases SET state='paid',settle_tx=COALESCE(settle_tx,?) WHERE purchase_key=?`).run('markSettled '+tx.hash,x.key);out.push({key:x.key,digest:x.digest,state:'marked',txHash:tx.hash,batch:part.length});}}
+        for(const x of part){noteClosed(x.digest);ledger.db.prepare(`UPDATE purchases SET state='paid',settle_tx=COALESCE(settle_tx,?) WHERE purchase_key=?`).run('markSettled '+tx.hash,x.key);out.push({key:x.key,digest:x.digest,state:'marked',txHash:tx.hash,batch:part.length});}}
       catch(e){for(const x of part)out.push({key:x.key,digest:x.digest,state:'error',error:errText(e)});}}
     return j(out);
   }

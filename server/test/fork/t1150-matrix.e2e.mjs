@@ -474,7 +474,7 @@ test('t1150 matrix (t1138 + t1148 dup cases): phone approver V3: new user, Siri 
     const b1=await bal(shopA);const p=await aiPay('1','m-6');step('U2','after stopping the AI, its pay is refused',r.status===200&&(await bal(shopA))===b1,{stop:r.j,out:p.out});
     if(tok){/* t1170 decision 82: a stopped AI never gets an owner ask (no card, no push), even for a new payee above its limit */const n0=((await call(U2.pre+'/safety/mandates',{headers:U2.H})).j?.proposals??[]).length;const Q=privateKeyToAccount(generatePrivateKey()).address;
      const q=await mcpTool(U2.pre,tok,'kipurse_buy',{purpose:'daily',merchant:'T1170 Stopped',item:'x',user_request:'x',to:Q,amount:'3',idempotencyKey:'ask-stop-'+Date.now().toString(36)});const n1=((await call(U2.pre+'/safety/mandates',{headers:U2.H})).j?.proposals??[]).length;
-     step('U2','ASK stopped AI: new payee over its limit -> AGENT_STOPPED, no owner ask card',q.out?.decision!=='ask_owner'&&/AGENT_STOPPED|stopped/i.test(JSON.stringify(q.out??{}))&&n1===n0&&(await bal(Q))===0n,{out:q.out?.reason??q.out?.state,cards:[n0,n1]});}
+     step('U2','ASK stopped AI: new payee over its limit -> AGENT_STOPPED, no owner ask card',q.out?.decision!=='ask_owner'&&(/AGENT_STOPPED|stopped/i.test(JSON.stringify(q.out??{}))||q.status===401/* t1610 decision 334 (a): stopping an AI now also ends its token -> 401 before any tool runs */)&&n1===n0&&(await bal(Q))===0n,{out:q.out?.reason??q.out?.state,status:q.status,cards:[n0,n1]});}
     const stt=await state(U2);fx('U2.stateFinal',stt);});
   // ===================== t1153 SIRI RECONNECT (an older oauth-siri record must be replaced, not block the connection) =====================
   const U3=await openUser('U3');R.U3={wallet:U3.w};

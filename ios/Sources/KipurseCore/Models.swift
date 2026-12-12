@@ -16,8 +16,15 @@ public struct WalletState {
   /// t1036: same state with the on-chain USDC balance (no server session yet: shell / cached state must not stay at 0).
   public func withBalance(_ v: Int64) -> WalletState {
     guard case .object(var o) = raw else { return self }
-    o["balance"] = .string(String(v)); o.removeValue(forKey: "balanceUnknown"); o.removeValue(forKey: "balanceCached"); return WalletState(.object(o))
+    o["balance"] = .string(String(v)); o.removeValue(forKey: "balanceUnknown"); o.removeValue(forKey: "balanceCached"); o.removeValue(forKey: "balanceFastOnly"); return WalletState(.object(o))
   }
+  /// t1606 (decision 332, Claude #213 / R15): the first one-node answer (t1285 step 0 / t1593 fast read). Shown like a fresh balance (clears
+  /// "[zh]", owner t1593), but marked so money decisions (DecisionBalance) wait for the two-node agreed read or the server state.
+  public func withFastBalance(_ v: Int64) -> WalletState {
+    guard case .object(var o) = withBalance(v).raw else { return self }
+    o["balanceFastOnly"] = .bool(true); return WalletState(.object(o))
+  }
+  public var balanceFastOnly: Bool { raw["balanceFastOnly"]?.bool == true }
   /// t1157: the saved AI limits from the server's connect reply (same shape as state.everyday), so a stale cache never shows them as unset.
   public func withEveryday(_ v: JSONValue) -> WalletState {
     guard case .object(var o) = raw, case .object = v else { return self }

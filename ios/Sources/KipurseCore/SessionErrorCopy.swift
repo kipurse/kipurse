@@ -23,6 +23,19 @@ public enum SessionErrorCopy {
     if n.domain == "NSOSStatusErrorDomain", n.code == -128 { return .cancelled }
     return .network
   }
+  /// t1591 / decision 311 (KIP-54): the server refused this phone's session sign-in (HTTP 403 / 404 / 409). Say exactly why, using only the two
+  /// public fingerprints (the signing key's own, and the one the wallet lists). Never a secret; nothing is changed or charged.
+  public static func unboundText(localFP: String?, serverFP: String?, code: Int) -> String {
+    let fix = T("请到 设置 › Face ID 批准 重新开启（需要你签名，可能产生少量网络费，用 USDC 从你的启付钱包扣）。", "Go to Settings › Face ID approvals and turn it on again (you sign it, and it may cost a small network fee in USDC from your Kipurse wallet). ")
+    let safe = T("没有扣钱，也没有修改任何东西。", "Nothing was charged or changed.")
+    guard let l = localFP, !l.isEmpty else { return T(noKeyZH, noKeyEN) }
+    if code == 404 { return T("钱包里找不到这台 iPhone（\(code)）。", "This iPhone isn't found on your wallet (\(code)). ") + fix + safe }
+    guard let w = serverFP, !w.isEmpty else {
+      return T("读不到钱包登记的 Face ID 钥匙，没法核对（\(code)）。请稍后再试。", "Couldn't read the key your wallet lists, so it can't be checked (\(code)). Try again later. ") + safe }
+    if l.uppercased() != w.uppercased() {
+      return T("这台 iPhone 的 Face ID 钥匙（\(l)）和钱包登记的（\(w)）不一样，所以不能打开。", "This iPhone's Face ID key (\(l)) is not the one your wallet lists (\(w)), so it can't open. ") + fix + safe }
+    return T("这台 iPhone 的钥匙（\(l)）和钱包登记的一致，但服务器没有接受这次签名（\(code)）。请稍后再试，一直这样请联系 support@kipurse.com。", "This iPhone's key (\(l)) matches the one your wallet lists, but the server did not accept this signature (\(code)). Try again later; if it keeps happening, contact support@kipurse.com. ") + safe
+  }
   public static func text(_ k: Kind) -> String {
     switch k {
     case .faceID(let f): return f.text

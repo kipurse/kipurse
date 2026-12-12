@@ -32,8 +32,35 @@ enum PhoneKey {
   static func existing(context: LAContext? = nil, tag: Data = PhoneKey.tag) -> SecKey? {
     let ks = all(context: context, tag: tag)
     AuthLog.note("key-find", "keys=\(ks.count) ctx=\(context != nil) status=\(lastStatus) fp=\(UserDefaults.standard.string(forKey: "kp.phoneFP") != nil)")   // t1256
-    if ks.count > 1, let want = UserDefaults.standard.string(forKey: "kp.phoneFP"), let k = ks.first(where: { fingerprint($0) == want }) { return k }
-    return ks.first
+    return PhoneKeyChoice.index(fingerprints: ks.map { fingerprint($0) }, remembered: UserDefaults.standard.string(forKey: "kp.phoneFP")).map { ks[$0] }   // t1594: same rule as before, now one tested function
+  }
+  /// t1597 (decision 323): with the Face ID the owner just passed, sign a fresh sign-in id with the first local key that REALLY signs; none can
+  /// -> a fresh local key signs it. Returns the proof for /signin/start (the server then writes this key's read grant at sign-in). nil = cancelled / failed.
+  static func proveForSignIn(context c: LAContext, registeredOnPhone: Bool?) -> (id: String, r: [UInt8], s: [UInt8], x: [UInt8], y: [UInt8])? {
+    if DemoGuard.active { return nil }
+    let id = SigninKeyProof.newId(), d = SigninKeyProof.digest(id: id)
+    var ks = all(context: c)
+    if let want = UserDefaults.standard.string(forKey: "kp.phoneFP"), let i = ks.firstIndex(where: { fingerprint($0) == want }), i > 0 { ks.insert(ks.remove(at: i), at: 0) }   // remembered key first
+    var probes: [ReSignInPlan.Probe] = []
+    for k in ks {
+      do { let (r, s) = try sign(d, key: k, reusesUnlock: true); guard let p = xy(k) else { probes.append(.failed); continue }
+        cachePublic(k); AuthLog.note("resignin-proof", "key \(probes.count + 1)/\(ks.count) ok"); return (id, r, s, p.0, p.1) }
+      catch { let p = ReSignInPlan.probe(error); probes.append(p); AuthLog.record("resignin-proof", error); if p == .cancelled { return nil } }
+    }
+    guard ReSignInPlan.decide(probes, registeredOnPhone: registeredOnPhone) == .createFresh else { return nil }   // Claude #217: registered key on this phone / unknown -> try again, never a new key
+    AuthLog.note("resignin-proof", "no usable key of \(ks.count) -> fresh local key")
+    guard let n = try? createFresh() else { return nil }
+    cachePublic(n)   // remembers the new key's fingerprint -> existing(context:) picks it
+    let k = existing(context: c) ?? n
+    guard let p = xy(k), let (r, s) = try? sign(d, key: k, reusesUnlock: true) else { return nil }
+    cachePublic(k); return (id, r, s, p.0, p.1)
+  }
+  /// t1594 (decision 320, Claude #214 b): before a fresh Coinbase sign-in, remember the key enroll will use (no Face ID: interactionNotAllowed),
+  /// so the sign-in names that key's public x / y (cachedXY) and the later "turn on" posts the same one. Never creates, deletes or re-registers a key.
+  static func alignForSignIn() {
+    if DemoGuard.active || !isPresent() { return }
+    let ctx = LAContext(); ctx.interactionNotAllowed = true
+    if let k = existing(context: ctx) { cachePublic(k) }
   }
   /// Existence only: attributes query, no key ref, no auth context -> never shows Face ID.
   static func isPresent(tag: Data = PhoneKey.tag) -> Bool {
@@ -60,6 +87,35 @@ enum PhoneKey {
     guard let (x, y) = cachedXY() else { return nil }
     return PhoneTrust.fingerprint(x: x, y: y)
   }
+  /// t1592 (decision 315): fingerprints of the Secure Enclave keys REALLY on this phone, read with a context that may not show
+  /// any UI (interactionNotAllowed) -> never Face ID (t1027). nil = could not read them (then no one may claim "on").
+  static func liveFingerprints() -> [String]? {
+    if DemoGuard.active { return nil }
+    guard isPresent() else { return [] }
+    let ctx = LAContext(); ctx.interactionNotAllowed = true
+    let ks = all(context: ctx)
+    if ks.isEmpty { return lastStatus == errSecItemNotFound ? [] : nil }
+    let fps = ks.compactMap { fingerprint($0) }
+    return fps.isEmpty ? nil : fps
+  }
+  /// t1592: the one answer for every screen (Settings, Siri row, Siri entry). Remembers a fingerprint only when this
+  /// phone really holds the registered key — never copies the server's value into the local cache.
+  static func binding() async -> (PhoneBinding, [String: Any]?) {
+    let a = await status()
+    #if DEBUG
+    if UserDefaults.standard.bool(forKey: "kpMockPhoneActive") { return (.differs(local: "mock-this-phone", registered: "mock-old-phone"), a) }
+    #endif
+    let live = liveFingerprints()
+    let b = PhoneBinding.state(local: live, registered: a?["fingerprint"] as? String)
+    switch b {   // Claude #209: drop a cached fingerprint an older build copied from the server; clear a stale refusal reason once on
+    case .on(let f): UserDefaults.standard.set(f, forKey: "kp.phoneFP"); MainnetSession.lastUnboundNote = nil
+    case .differs:   // t1597 (decision 323): keep it when it is one of this phone's real keys (the key the last sign-in was proven with), so enroll posts that same key
+      if !ReSignInPlan.keepRemembered(UserDefaults.standard.string(forKey: "kp.phoneFP"), live: live) { UserDefaults.standard.removeObject(forKey: "kp.phoneFP") }
+    case .noKey: UserDefaults.standard.removeObject(forKey: "kp.phoneFP")
+    case .notRegistered, .unknown: break
+    }
+    return (b, a)
+  }
   static func create() throws -> SecKey {
     if DemoGuard.active { DemoGuard.say(); throw DemoGuard.Blocked() }
     // Reuse only with an explicit authenticated lookup elsewhere; here: attributes-only presence, then create if missing.
@@ -69,6 +125,12 @@ enum PhoneKey {
       // Last-resort: authenticated reuse (user already in an action). Prefer cached public for enroll bodies.
       if let k = existing() { cachePublic(k); return k }
     }
+    return try createFresh()
+  }
+  /// t1597 (decision 323): a NEW Secure Enclave key even when one exists (used only when no local key can sign after a passed Face ID). Nothing is
+  /// deleted; the new key's fingerprint is remembered, so every later pick (existing()) is this key. Registering it on chain still needs the owner's Coinbase confirmation.
+  static func createFresh() throws -> SecKey {
+    if DemoGuard.active { DemoGuard.say(); throw DemoGuard.Blocked() }
     var err: Unmanaged<CFError>?
     guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, [.privateKeyUsage, .biometryCurrentSet], &err) else { throw err!.takeRetainedValue() as Error }
     let attrs: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits as String: 256, kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
@@ -130,7 +192,7 @@ enum PhoneKey {
 /// [zh] → [zh]: create the key, show its fingerprint, open the enrollment page (Coinbase wallet signs once), or revoke.
 struct PhoneSignerView: View {
   @EnvironmentObject var m: AppModel
-  @State private var fp: String? = nil; @State private var active: [String: Any]? = nil; @State private var err = ""; @State private var errLine = ""; @State private var busy = false
+  @State private var fp: String? = nil; @State private var active: [String: Any]? = nil; @State private var err = ""; @State private var errLine = ""; @State private var busy = false; @State private var needsSignIn = false
   var mine: Bool { guard let a = active, let f = fp else { return false }; return (a["fingerprint"] as? String) == f }
   var body: some View {
     List { Group {
@@ -154,6 +216,9 @@ struct PhoneSignerView: View {
         }
       }
       if !err.isEmpty { Section { Label(errLine, systemImage: "exclamationmark.triangle").foregroundStyle(Brand.negative).accessibilityIdentifier("phone.error")
+        if needsSignIn {   // t1594 (decision 320): the way out of "sign_in_first". The owner taps it; it only signs out locally (no money, chain or key change), then Coinbase sign-in follows.
+          Button { Task { busy = true; let stop = await m.signInAgainForPhone(); busy = false; if let stop { errLine = stop; err = stop; needsSignIn = false } } } label: { Label(T(PhoneEnrollCopy.signInAgainZH, PhoneEnrollCopy.signInAgainEN), systemImage: "person.crop.circle.badge.checkmark") }.disabled(busy).accessibilityIdentifier("phone.signinAgain")
+          Text(T(PhoneEnrollCopy.signInAgainNoteZH, PhoneEnrollCopy.signInAgainNoteEN)).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         DisclosureGroup(T("详细信息", "Details")) { Text(err).font(.caption).foregroundStyle(.secondary) } } }
     }.listRowBackground(GlassRowBG())
     }
@@ -163,20 +228,23 @@ struct PhoneSignerView: View {
     .onChange(of: m.phoneSignerChanged) { v in if v != nil { Task { await load() } } }
   }
   func load() async {
-    active = await PhoneKey.status(); let want = active?["fingerprint"] as? String
-    // t1027: never PhoneKey.all() on appear — ReturnRef can Face ID. Use cached fingerprint only.
-    let local = PhoneKey.cachedFingerprint()
-    if let w = want, let local, w == local { fp = w; UserDefaults.standard.set(w, forKey: "kp.phoneFP") }
-    else if let w = want, PhoneKey.isPresent() { fp = w; UserDefaults.standard.set(w, forKey: "kp.phoneFP") }
-    else { fp = local }
+    // t1592 (decision 315): "on" only when this phone's real key is the registered one (PhoneBinding). The old code copied the
+    // server fingerprint into kp.phoneFP whenever any key existed, so Settings said [zh] while signing was refused.
+    let (b, a) = await PhoneKey.binding(); active = a
+    switch b {
+    case .on(let f): fp = f
+    case .differs(let l, _), .notRegistered(let l): fp = l
+    case .noKey, .unknown: fp = nil
+    }
   }
   func note(_ error: Error) {
     let raw = (error as NSError).localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-    errLine = PhoneEnrollCopy.line(error)
+    errLine = PhoneEnrollCopy.line(error); needsSignIn = PhoneEnrollCopy.needsCoinbaseSignIn(error)
     err = raw.isEmpty ? errLine : raw
+    if needsSignIn { err += "\nkeys=\(PhoneKey.liveFingerprints()?.count.description ?? "?")" }   // t1594 (Claude #214): how many keys this phone holds (a number only)
   }
   func enroll(siri: Bool = false, replacing: String? = nil) async {
-    busy = true; defer { busy = false }; err = ""; errLine = ""
+    busy = true; defer { busy = false }; err = ""; errLine = ""; needsSignIn = false
     let owed = await OwedSigninProof.fulfill(reason: T("开启 Face ID 批准", "Turn on Face ID approvals"))   // t1268 decision 133: a bind sign-in's key proof, with this action's Face ID
     defer { owed?.invalidate() }
     do { let k = try owed.flatMap { PhoneKey.existing(context: $0) } ?? PhoneKey.create(); guard let (x, y) = PhoneKey.xy(k) else { return }; fp = PhoneTrust.fingerprint(x: x, y: y)

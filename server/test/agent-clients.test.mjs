@@ -14,14 +14,14 @@ import {redirectMatches} from '../kit/oauth.mjs';
 test('loopback callbacks match on any port; everything else exact',()=>{assert.ok(redirectMatches('http://localhost/callback','http://localhost:53118/callback'));assert.ok(redirectMatches('http://127.0.0.1:1/callback','http://127.0.0.1:1455/callback'));
   assert.ok(!redirectMatches('http://localhost/callback','http://localhost:1/other'));assert.ok(!redirectMatches('http://localhost/callback','http://127.0.0.1:5/callback'));assert.ok(!redirectMatches('https://a.com/cb','https://a.com:444/cb'));});
 import {isGeminiSparkRegistration} from '../kit/oauth.mjs';
-test('Gemini Spark: Google redirector callback accepted, labelled Gemini Spark, own card id',async()=>{
+test('Gemini app custom connected apps: Google redirector callback accepted, labelled Google Gemini (t1600: Spark renamed Tasks in Gemini), own card id gemini-spark',async()=>{
   const cb='https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-107303354335300565420-pay_kipurse_com';
   assert.ok(validRedirect(cb));assert.ok(isGeminiSparkRegistration([cb]));assert.ok(!isGeminiSparkRegistration(['https://evil.googleusercontent.com.x/r']));
-  assert.equal(mapClient('Gemini Spark'),'gemini-spark');assert.equal(mapClient('Gemini CLI MCP Client'),'gemini-cli');
+  assert.equal(mapClient('Gemini Spark'),'gemini-spark');assert.equal(mapClient('Google Gemini'),'gemini-spark');assert.equal(mapClient('Gemini CLI MCP Client'),'gemini-cli');
   const S={};const O=createOAuth({S,save:()=>{},base:()=>'https://pay.example',createAgentKey:()=>'x',isAgentLive:()=>false,caps:()=>null,ownerSession:()=>false});
   let out,code;const res={writeHead(c){code=c;},end(b){out=JSON.parse(b);}};
   await O.handle({method:'POST',headers:{}},res,new URL('https://pay.example/oauth/register'),{readBody:async()=>({client_name:'Google',redirect_uris:[cb],token_endpoint_auth_method:'client_secret_basic'}),ip:'1.1.1.2'});
-  assert.equal(code,201);assert.equal(out.client_name,'Gemini Spark');
+  assert.equal(code,201);assert.equal(out.client_name,'Google Gemini');assert.equal(mapClient(out.client_name),'gemini-spark');
   // token endpoint accepts client_id from a Basic header (bad code -> invalid_grant, not a client mismatch crash)
   await O.handle({method:'POST',headers:{authorization:'Basic '+Buffer.from(out.client_id+':x').toString('base64')}},res,new URL('https://pay.example/oauth/token'),{readBody:async()=>({grant_type:'authorization_code',code:'nope'}),ip:'1.1.1.3'});
   assert.equal(code,400);assert.equal(out.error,'invalid_grant');});

@@ -18,7 +18,7 @@ public enum ServerText {
     "bad_challenge": ("这一步已过期，请重新开始。", "This step expired. Please start again."),
     "expired": ("已过期，请重新开始。", "Expired. Please start again."),
     "no_phone_signer": ("这台 iPhone 还没开启 Face ID 批准。", "Face ID approvals aren't on for this iPhone yet."),
-    "not_phone_signer": ("这台 iPhone 还没开启 Face ID 批准。", "Face ID approvals aren't on for this iPhone yet."),
+    "not_phone_signer": ("这台 iPhone 的 Face ID 钥匙和钱包登记的不一样。请到 设置 › Face ID 批准 重新开启。", "This iPhone's Face ID key is not the one the wallet has registered. Go to Settings › Face ID approvals and turn them on again."),   // t1592 (decision 315): the phone signed, so it has a key — just not the registered one
     "phone_changed": ("Face ID 批准换了手机，请在这台 iPhone 上重新开启。", "Face ID approvals moved to another phone. Turn them on again on this iPhone."),
     "no_wallet": ("还没有找到你的钱包。", "No wallet found yet."),
     "unknown_wallet": ("还没有找到你的钱包。", "No wallet found yet."),

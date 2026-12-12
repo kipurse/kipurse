@@ -89,7 +89,7 @@ struct ApplePayTopUpSheet: View {
         if step == .ready, guide == .turnOnApprovals {   // t1534: say what is missing, in plain words, above everything else (not a red error)
           VStack(alignment: .leading, spacing: 8) {
             Label(ApplePaySessionGate.guideTitle, systemImage: "iphone.badge.exclamationmark").font(.headline).foregroundStyle(Brand.caution).fixedSize(horizontal: false, vertical: true)
-            Text(ApplePaySessionGate.guideWhy).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            Text(MainnetSession.lastUnboundNote ?? ApplePaySessionGate.guideWhy).font(.subheadline)   // t1592 (decision 315): the t1591 reason (key differs / matches but refused) when the server refused.fixedSize(horizontal: false, vertical: true)
             Text(ApplePaySessionGate.guideFee).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }.accessibilityElement(children: .combine).accessibilityIdentifier("applepay.guide").id("applepay.guide")
         }

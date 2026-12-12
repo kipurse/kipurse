@@ -99,10 +99,40 @@ public enum ChainRPC {
   /// a slow / rate-limited / down node never holds it up). `valid` rejects empty / malformed answers. nil = no node answered.
   public static func race(_ method: String, _ params: [Any], nodes: [URL] = nodes, valid: @escaping @Sendable (String) -> Bool = { $0.hasPrefix("0x") && $0.count > 2 }) async -> String? {
     let paramsBox = ParamsBox(params)
-    return await withTaskGroup(of: String?.self) { g in
-      for n in nodes { g.addTask { guard let v = try? await transport(n, method, paramsBox.params), valid(v) else { return nil }; return v } }
-      for await v in g { if let v { g.cancelAll(); return v } }
-      return nil
+    let t = transport
+    guard !nodes.isEmpty else { return nil }
+    // t1593 (decision 318): a structured task group only returns after EVERY child has finished, even after cancelAll — one node that
+    // hangs (and ignores cancellation) held the balance for its whole timeout. Unstructured tasks + a continuation: the caller
+    // returns on the first valid answer; the other nodes finish on their own (their 5 s timeout) and are ignored.
+    return await withCheckedContinuation { (cont: CheckedContinuation<String?, Never>) in
+      let gate = RaceGate(remaining: nodes.count, cont: cont)
+      for n in nodes {
+        Task.detached {
+          let v = try? await t(n, method, paramsBox.params)
+          gate.finish(v.flatMap { valid($0) ? $0 : nil })
+        }
+      }
+      // Claude #212 (1): backstop — even if a transport never returns, the caller is released after 6 s (nil unless a node answered).
+      Task.detached { try? await Task.sleep(nanoseconds: 6_000_000_000); gate.finishAll() }
+    }
+  }
+  /// t1593: resumes the caller once, on the first valid answer or when every node failed.
+  final class RaceGate: @unchecked Sendable {
+    private let lock = NSLock(); private var done = false; private var remaining: Int
+    private let cont: CheckedContinuation<String?, Never>
+    init(remaining: Int, cont: CheckedContinuation<String?, Never>) { self.remaining = remaining; self.cont = cont }
+    func finish(_ v: String?) {
+      lock.lock()
+      if done { lock.unlock(); return }
+      if let v { done = true; lock.unlock(); cont.resume(returning: v); return }
+      remaining -= 1
+      if remaining <= 0 { done = true; lock.unlock(); cont.resume(returning: nil); return }
+      lock.unlock()
+    }
+    func finishAll() {
+      lock.lock()
+      if done { lock.unlock(); return }
+      done = true; lock.unlock(); cont.resume(returning: nil)
     }
   }
   /// t1285: all nodes at once; returns as soon as TWO different nodes gave the same answer (nil = no two agreed).

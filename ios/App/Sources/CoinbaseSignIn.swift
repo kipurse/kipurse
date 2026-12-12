@@ -84,6 +84,8 @@ extension PhoneKey {
     else if !PhoneKey.isPresent(), let (x, y) = try? OnboardAPI.key() { body = ["x": Hex.encode(x), "y": Hex.encode(y)] }   // t1001: fresh key, no Face ID
     if OnboardAPI.on, body["x"] != nil, let s = CoinbaseIdentity.presetSetup { body["setup"] = s }   // t603: no preset; a NEW account picks its own limits in the guided step
     let sentXY: ([UInt8], [UInt8])? = (body["x"] as? String).flatMap(Hex.decode).flatMap { x in (body["y"] as? String).flatMap(Hex.decode).map { (x, $0) } }
+    // t1597 (decision 323): a proof made in Settings ("[zh]") for this same key goes with the start -> the server writes the read grant at sign-in
+    if body["setup"] == nil, let (x, y) = sentXY, let (id, r, s) = PresignedSigninProof.take(x: x, y: y) { body["id"] = id; body["r"] = r; body["s"] = s }
     // t1268: the one-page setup only opens for a PROVEN key, so with a setup the key signs the app-chosen id up front (one Face ID).
     // Without a setup nothing is signed here: a "reconnect" needs no proof (no Face ID on sign-in), a "bind" proves after the answer.
     if body["setup"] != nil, let (x, y) = sentXY {
@@ -545,6 +547,24 @@ struct WelcomeIntro: View {
 }
 
 
+/// t1597 (decision 323): the key proof made in Settings › Face ID [zh] ("[zh]", with that action's Face ID) for the NEXT sign-in.
+/// Used once, only for the same key the sign-in sends, within 15 minutes. Holds a public key and a signature over a one-time id, no secret.
+enum PresignedSigninProof {
+  private static let key = "kp.presignedSigninProof"
+  struct P: Codable { let id, r, s, x, y: String; let at: Double }
+  static func save(id: String, r: [UInt8], s: [UInt8], x: [UInt8], y: [UInt8]) {
+    guard SigninKeyProof.validId(id), let d = try? JSONEncoder().encode(P(id: id, r: Hex.encode(r), s: Hex.encode(s), x: Hex.encode(x), y: Hex.encode(y), at: Date().timeIntervalSince1970)) else { return }
+    UserDefaults.standard.set(d, forKey: key)
+  }
+  /// one-shot: returns (id, r, s) only when it was made for exactly this x / y and is fresh; always clears
+  static func take(x: [UInt8], y: [UInt8]) -> (String, String, String)? {
+    defer { UserDefaults.standard.removeObject(forKey: key) }
+    guard let d = UserDefaults.standard.data(forKey: key), let p = try? JSONDecoder().decode(P.self, from: d),
+          Date().timeIntervalSince1970 - p.at < 15 * 60, p.x == Hex.encode(x), p.y == Hex.encode(y) else { return nil }
+    return (p.id, p.r, p.s)
+  }
+}
+
 /// t1268 (decision 133, locked rule 0A #2): the key proof a "bind" sign-in still owes (no Face ID at sign-in). The first action that needs
 /// Face ID on this phone (turning on Face ID approvals) proves it with that same Face ID, so the server writes the 30-day read grant and the
 /// enrollment's owner check passes. Holds no secret beyond the sign-in poll token; cleared when used or after 30 days.
@@ -568,8 +588,10 @@ enum OwedSigninProof {
     guard SigninKeyProof.serverDigestMatches(p.digest, id: p.id), let px = Hex.decode(p.x), let py = Hex.decode(p.y) else { clear(); return nil }
     guard let c = await BiometricGate.unlockContext(reason: reason) else { return nil }
     guard let k = PhoneKey.existing(context: c), let xy = PhoneKey.xy(k), xy.0 == px, xy.1 == py else { clear(); return c }
-    do { let (r, s) = try PhoneKey.sign(SigninKeyProof.digest(id: p.id), key: k, reusesUnlock: true)
-      _ = try await SigninAPI.post("signin/prove", ["id": p.id, "poll": p.poll, "r": Hex.encode(r), "s": Hex.encode(s)]); clear() }
+    let r: [UInt8], s: [UInt8]
+    do { (r, s) = try PhoneKey.sign(SigninKeyProof.digest(id: p.id), key: k, reusesUnlock: true) }
+    catch { AuthLog.record("signin-prove-owed-sign", error); if ReSignInPlan.probe(error) == .failed { clear() }; return c }   // t1597: this key can't sign -> the proof can never succeed; the enroll error then offers 重新登录 (no silent retry loop)
+    do { _ = try await SigninAPI.post("signin/prove", ["id": p.id, "poll": p.poll, "r": Hex.encode(r), "s": Hex.encode(s)]); clear() }
     catch { AuthLog.record("signin-prove-owed", error); if (error as NSError).code == 400 || (error as NSError).code == 404 { clear() } }
     return c
   }

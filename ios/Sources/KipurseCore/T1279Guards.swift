@@ -31,6 +31,24 @@ public struct AgreedBalanceMemory: Equatable {
   public func ledgerEnd(chain: Int64?, wallet w: String) -> Int64? { chain ?? value(for: w) }
 }
 
+/// t1606 (decision 332, Claude #213 / R15): the balance an in-app money decision may use (enough for the 0.2 USDC opening confirm, enough
+/// for the ≤0.05 USDC Face ID / Siri enable fee). Demo: the shown balance. Otherwise the two-node agreed balance of this session; without
+/// one, the server state's balance (the server reads the chain itself) only when it is known, not the cached "[zh]" number and not
+/// a one-node fast read. nil = not known yet: the caller treats it as "not enough yet" (it re-checks on the next refresh).
+public enum DecisionBalance {
+  public static func value(_ s: WalletState?, agreed: Int64?, demo: Bool) -> Int64? {
+    guard let s else { return nil }
+    if demo { return s.balance }
+    if let a = agreed { return a }
+    guard s.balanceKnown, !s.balanceRefreshing, !s.balanceFastOnly else { return nil }
+    return s.balance
+  }
+  public static func atLeast(_ min: Int64, _ s: WalletState?, agreed: Int64?, demo: Bool) -> Bool {
+    guard let v = value(s, agreed: agreed, demo: demo) else { return false }
+    return v >= min
+  }
+}
+
 /// t1279 (R15): a deposit shows "[zh]" only from two agreed chain balances: one before (baseline) and one now.
 public enum DepositArrival {
   public static func plus(baseline: Int64?, now: Int64?) -> Int64? {

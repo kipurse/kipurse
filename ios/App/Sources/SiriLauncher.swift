@@ -31,9 +31,7 @@ enum SiriLauncher {
         return
       }
       #endif
-      if PhoneKey.isPresent(), let status = await PhoneKey.status(),
-         let remote = status["fingerprint"] as? String,
-         let local = PhoneKey.cachedFingerprint(), remote == local {
+      if await PhoneKey.binding().0.isOn {   // t1592 (decision 315): the single PhoneBinding answer
         NotificationCenter.default.post(name: .kpShowSiri, object: nil)
       } else {
         // Existing enrollment verifies the batch and presents fee/USDC + owner confirmation. No bypass.

@@ -18,7 +18,7 @@ struct SiriIntroView: View {
   @State private var step1 = SiriPending.value != nil; @State private var step2 = true   // t952 A5: no "say it" step; phrases are info only
   @State private var err: String?; @State private var phrases = false; @State private var deposit = false
   static let maxFee: Int64 = 50_000   // server cap for the one-time approver fee (0.05 USDC); the exact quote shows on the next sheet
-  var enough: Bool { (m.state?.balance ?? 0) >= Self.maxFee }   // t1128 (decision 66): the post-opening enable fee comes from the Kipurse wallet (cap 0.05)
+  var enough: Bool { m.decisionBalanceAtLeast(Self.maxFee) }   // t1606 (Claude #213): agreed / server balance, never a one-node read   // t1128 (decision 66): the post-opening enable fee comes from the Kipurse wallet (cap 0.05)
   var body: some View {
     NavigationStack {
       List {

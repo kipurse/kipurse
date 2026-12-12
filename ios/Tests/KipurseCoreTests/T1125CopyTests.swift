@@ -51,7 +51,7 @@ final class T1125CopyTests: XCTestCase {
     XCTAssertTrue(PhoneEnrollCopy.afterOpeningFeeEN.contains("live quote")); XCTAssertTrue(PhoneEnrollCopy.afterOpeningFeeEN.contains("changing limits alone never charges it"))
     for f in ["App/Sources/PhoneSigner.swift", "App/Sources/SiriIntro.swift"] { XCTAssertTrue(try src(f).contains("PhoneEnrollCopy.afterOpeningFeeZH"), f) }
     XCTAssertTrue(Unbound.cardBody.contains("实际网络费") || Unbound.cardBody.contains("actual network fee"))
-    XCTAssertTrue(try src("App/Sources/SiriIntro.swift").contains("var enough: Bool { (m.state?.balance ?? 0) >= Self.maxFee }"))
+    XCTAssertTrue(try src("App/Sources/SiriIntro.swift").contains("var enough: Bool { m.decisionBalanceAtLeast(Self.maxFee) }"))/* t1606 (decision 332, Claude #213): checked balance, not the 1-node fast read */
     XCTAssertTrue(try src("App/Sources/PhoneSigner.swift").contains("if let e = EnrollFee.problem(r, owner: p.owner) { throw stopErr([e]) }"))
     XCTAssertTrue(Beginner.openingFeeZh.contains("Face ID 批准"), "the first Face ID enable rides in the opening fee")
   }

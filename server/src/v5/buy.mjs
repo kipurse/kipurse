@@ -94,11 +94,13 @@ export function createBuy(E,{now=()=>Date.now(),sleep=ms=>new Promise(z=>setTime
     if(!o.statusUrl)return {purchaseKey,fulfillment:o.fulfillment??'paid_no_merchant_status',say_to_user:o.fulfillment==='fulfilled'?'已办成。/ Done.':'已付款；这个商家不提供订单状态。/ Paid; this merchant has no order status.'};
     if(o.fulfillment==='fulfilled'||o.fulfillment==='failed')return {purchaseKey,fulfillment:o.fulfillment,merchantStatus:o.merchantStatus,say_to_user:o.fulfillment==='fulfilled'?'已办成。/ Done.':'商家没办成，已申请退款。/ Not completed; refund requested.'};
     const f=await follow(purchaseKey,o.statusUrl,{wait:0,agentId});return {purchaseKey,fulfillment:f.status,merchantStatus:f.merchantStatus,merchantDetail:f.detail,refund:f.refund??undefined,say_to_user:lang==='en'?f.say.en:lang==='zh'?f.say.zh:f.say.text,next_step:f.status==='pending'?'poll_again_later':'done'};}
-  const approvalStatus=async({approvalId,lang})=>{{let k=E.ownerAsks?.get(approvalId);/* t1264: an ask still 'executing' (restart / unknown outcome) is settled from the ledger + chain first */
+  /* t1610 F1 (decision 334): an AI sees only ITS OWN requests. Another AI's id answers exactly like an unknown id (no payee, no amount, no state). */
+  const NF_APPROVAL={error:'not_found',fix:'use approvalId or trustRequestId from kipurse_buy'};
+  const approvalStatus=async({approvalId,lang},agentId)=>{const mine=x=>agentId==null||String(x??'')===String(agentId);{let k=E.ownerAsks?.get(approvalId);if(k&&!mine(k.agentId))return NF_APPROVAL;/* t1264: an ask still 'executing' (restart / unknown outcome) is settled from the ledger + chain first */
       if(k?.state==='executing'&&typeof E.reconcileOwnerAsk==='function'){try{k=(await E.reconcileOwnerAsk(approvalId))??E.ownerAsks.get(approvalId);}catch{}}
       if(k)return askView(k,{lang});}/* t1170: owner asks answer with their own state (paying / paid / declined / expired) */
-    const p=MD.getProposal(approvalId);
-    if(!p){let t=null;try{t=await E.trustRequestStatus({id:approvalId});}catch{}if(!t||t.error||t.state==='rejected'&&!t.status)return {error:'not_found',fix:'use approvalId or trustRequestId from kipurse_buy'};
+    const p=MD.getProposal(approvalId);if(p&&agentId!=null&&String(p.by??'')!=='agent:'+agentId)return NF_APPROVAL;
+    if(!p){let t=null;try{t=await E.trustRequestStatus({id:approvalId});}catch{}if(!t||t.error||t.state==='rejected'&&!t.status)return {error:'not_found',fix:'use approvalId or trustRequestId from kipurse_buy'};if(agentId!=null&&!(t.requestedBy??[t.agentId]).map(String).includes(String(agentId)))return NF_APPROVAL;
       const s=t.status??t.state;return {approvalId,state:s==='trusted'?'approved':s,kind:'new_payee',next_step:s==='trusted'?'retry_the_payment_with_the_same_idempotencyKey':['awaiting_owner','awaiting_signature'].includes(s)?'wait_owner_face_id':'tell_user_not_approved',
         say_to_user:s==='trusted'?'你已确认这个收款方，我现在去付。/ Confirmed; paying now.':['awaiting_owner','awaiting_signature'].includes(s)?'还在等你在手机上用 Face ID 确认。/ Waiting for your Face ID confirmation.':'你没有确认，这笔不付了。/ Not confirmed; not paying.'};}
     return {approvalId:p.id,state:p.state,items:p.items.map(i=>i.human),next_step:p.state==='approved'?'retry_the_payment_with_the_same_idempotencyKey':p.state==='pending'?'wait_owner_face_id':'tell_user_not_approved',

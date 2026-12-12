@@ -302,7 +302,9 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
     createAgentKey:(name,kind,clientId)=>{
       if(name==='Siri'||kind==='siri'){const r=replaceSiriAgent(S.oauthAgents,{kind,clientId,knownIds,revoke:k=>OA.revokeAgent(k)});if(r.replaced)OBS.log('oauth_siri_replaced',{route:'/oauth',kind:'siri'});if(!r.ok){const e=Error(r.error);e.code=r.error;throw e;}save();return r.id;}
       const id=knownIds.has(kind)||['grok-bot','claude-code','codex','gemini-cli','gemini-spark'].includes(kind)?kind:'oauth-'+kind;for(const [k,x] of Object.entries(S.oauthAgents))if(k===id&&x.clientId!==clientId)OA.revokeAgent(k);
-      S.oauthAgents[id]={id,name,kind,clientId,created:new Date().toISOString()};save();return id;}});
+      S.oauthAgents[id]={id,name,kind,clientId,created:new Date().toISOString()};save();
+      /* t1610 decision 334: createAgentKey runs only after the owner approved this connection on the phone -> clear an earlier 'turned off' for this AI id */
+      try{engine?.mandates?.agentResume?.(id);}catch{}return id;}});
   // public, signature-gated trust approval page (the link kipurse_request_trust hands to the agent for the owner)
   // phone signer (scoped second owner): enrollment + revoke pages, Base Account signs the on-chain batch; server only verifies
   // Operator flags (env, outside the open-source core). Both default OFF on mainnet: V1 approver, no owner payments.
@@ -644,7 +646,11 @@ cfg.isPaused=()=>!!SAFE.paused(R.wallet);cfg.blacklistFile=join(DATA,'scam-black
           return j(r.ok?200:r.error==='not_owner'?403:409,r);}
         if(u.pathname==='/safety/mandates/reject'&&req.method==='POST'){const b=await readJson(req).catch(()=>({}));const rid=String(b?.id??'');try{if(E0.ownerAsks?.get(rid))OASK.reject(rid);}catch{}return j(200,M.reject(rid));}/* t1170: a declined ask is final for the AI */
         if(u.pathname==='/safety/mandates/revoke'&&req.method==='POST'){const b=await readJson(req).catch(()=>({}));OBS.log('mandate_revoke',{});return j(200,M.revoke(String(b?.id??'')));}
-        if(u.pathname==='/safety/agents/stop'&&req.method==='POST'){const b=await readJson(req).catch(()=>({}));const id=String(b?.agentId??'').slice(0,80);if(!id)return j(400,{error:'agent_required'});OBS.log('agent_stop',{});if(id==='siri'||id==='oauth-siri')SC.revoke('agent_stop');return j(200,M.agentStop(id,true));}
+        if(u.pathname==='/safety/agents/stop'&&req.method==='POST'){const b=await readJson(req).catch(()=>({}));const id=String(b?.agentId??'').slice(0,80);if(!id)return j(400,{error:'agent_required'});OBS.log('agent_stop',{});if(id==='siri'||id==='oauth-siri')SC.revoke('agent_stop');
+          /* t1610 (a) decision 334: turning an AI off also ends its OAuth connection at once: its tokens are dropped and the agent key is marked revoked, so even a
+             read-only MCP call answers 401 and the AI has to be connected again (a new connection starts a fresh key). Payments were already refused (AGENT_STOPPED). */
+          let revokedTokens=false;try{if(S.oauthAgents?.[id]){S.oauthAgents[id].revoked=true;S.oauthAgents[id].revokedAt=new Date().toISOString();OA.revokeAgent(id);save();revokedTokens=true;}}catch{}
+          return j(200,{...M.agentStop(id,true),revokedTokens});}
         if(u.pathname==='/safety/report'&&req.method==='GET'){const {spendingReport}=await import(G+'src/v5/buy.mjs');const q=Object.fromEntries(u.searchParams);return j(200,spendingReport(E0,{period:q.period,from:q.from,to:q.to,purpose:q.purpose,agent:q.agent,format:q.format}));}
         return j(404,{error:'not_found'});}
       // t1139: the sign page (no session) loads the prepared plan and polls for the on-chain result on this same path (the public edge only

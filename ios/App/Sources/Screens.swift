@@ -244,7 +244,7 @@ struct SetupWizard: View {
 
 struct FundAndSign: View {
   @EnvironmentObject var m: AppModel; let s: WalletState
-  var ok: Bool { s.balance >= 200_000 }
+  var ok: Bool { m.decisionBalanceAtLeast(200_000, s) }   // t1606 (Claude #213): agreed / server balance, never a one-node read
   var body: some View {
     VStack(alignment: .leading, spacing: 20) {
       VStack(alignment: .leading, spacing: 6) {
@@ -264,7 +264,7 @@ struct FundAndSign: View {
 struct SetupCard: View {
   @EnvironmentObject var m: AppModel
   let s: WalletState; @Binding var sheet: String?
-  var funded: Bool { s.balance >= 200_000 }
+  var funded: Bool { m.decisionBalanceAtLeast(200_000, s) }   // t1606 (Claude #213)
   var needsSign: Bool { s.hasSetup && s.pendingCalls != nil }
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -780,9 +780,8 @@ struct AgentsTab: View {
   func loadSiri() async {
     if m.demo != nil { siriOn = CommandLine.arguments.contains("-kpSiriOn"); return }
     // Siri = free server-authorized agent once this phone is bound. t1027: never PhoneKey.all() (can Face ID).
-    guard PhoneKey.isPresent(), let a = await PhoneKey.status(), let fp = a["fingerprint"] as? String else { siriOn = false; return }
-    if let local = PhoneKey.cachedFingerprint() { siriOn = (local == fp) }
-    else { siriOn = true; UserDefaults.standard.set(fp, forKey: "kp.phoneFP") }   // key present + server active; cache fp for next time
+    // t1592 (decision 315): same single answer as Settings (PhoneBinding); never copies the server fingerprint into the cache.
+    siriOn = await PhoneKey.binding().0.isOn
   }
   var siriConnected: Bool { s.liveAgents.contains { AgentsSiriRows.serverSiriConnected(id: $0["id"]?.string, kind: $0["kind"]?.string, connected: $0["connected"]?.bool ?? false, revoked: $0["revoked"]?.bool ?? false) } }
   @ViewBuilder var siriLine: some View {
@@ -1418,7 +1417,8 @@ enum AIConnect: Hashable {
           guard await m.ensurePhoneSession(reason: T("读取最新的钱包状态", "Load your latest wallet state")) else {
             // decision 268: the decision 266 change (open the AI limits setup instead of the toast) is OFF until the owner approves it (owner skipped the question).
             if AIConnectFlags.openSetupWhenReadFails { pending.wrappedValue = target; present.wrappedValue = true; return }
-            m.toast = T("还没读到最新的钱包状态，这次没有打开设置。请再点一次。", "Couldn't load your latest wallet state, so setup wasn't opened. Tap again."); return }
+            // t1591 (KIP-54): say the real reason when we know it; the generic line only when we don't.
+            m.toast = m.sessionFailureText ?? T("还没读到最新的钱包状态，这次没有打开设置。请再点一次。", "Couldn't load your latest wallet state, so setup wasn't opened. Tap again."); return }
           if needsChoice(m) { pending.wrappedValue = target; present.wrappedValue = true } else { target.launch(m) }
         }
         return

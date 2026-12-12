@@ -77,7 +77,7 @@ test('engine: hold >= 500 USDC (owner 2026-10-26; 499 is not held) for non-trust
   assert.equal(engine.listHolds().length,1);assert.equal(engine.cancelHold(h.holdId).ok,true);assert.equal(engine.listHolds().length,0);
   await new Promise(z=>setTimeout(z,250));const h3=await engine.pay({request:direct('500000000','h-1',P(4)),idempotencyKey:'idem-h-0001'});assert.equal(h3.state,'canceled');
   const k=await engine.pay({request:direct('500000000','h-2',P(5)),idempotencyKey:'idem-h-0002'});assert.equal(k.state,'held');
-  await new Promise(z=>setTimeout(z,400));const k2=await engine.pay({request:direct('500000000','h-2',P(5)),idempotencyKey:'idem-h-0002'});assert.equal(k2.state,'paid',JSON.stringify(k2));
+  /* t1606 (decision 332): poll instead of one fixed 400 ms wait (slow CI saw 'releasing'); same key = replay, never a second charge */let k2,seen=new Set();const until=Date.now()+5000;await new Promise(z=>setTimeout(z,200));do{k2=await engine.pay({request:direct('500000000','h-2',P(5)),idempotencyKey:'idem-h-0002'});seen.add(k2.state);if(k2.state==='paid')break;await new Promise(z=>setTimeout(z,50));}while(Date.now()<until);assert.equal(k2.state,'paid',JSON.stringify(k2));assert.ok([...seen].every(s=>['held','releasing','paid'].includes(s)),[...seen].join(','));
   const t=await engine.pay({request:direct('500000000','h-3',TRUSTED),idempotencyKey:'idem-h-0003'});assert.notEqual(t.state,'held');});
 test('engine: blacklist refused for every tier; anomaly pauses: 5 new payees, cap hits, large outflow; agent pause; summary',async()=>{
   const {engine,paused}=mk();

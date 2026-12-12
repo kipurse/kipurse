@@ -45,7 +45,21 @@ final class AppModel: ObservableObject {
     if demo != nil { exitDemo() }
     state = nil; balanceRevealed = false; mainNeedsSignIn = false; mainError = nil; webSheet = nil; needsIdentity = true
   }
-  func identityVerified() { UserDefaults.standard.set(true, forKey: CoinbaseIdentity.verifiedKey); needsIdentity = false }
+  func identityVerified() { UserDefaults.standard.set(true, forKey: CoinbaseIdentity.verifiedKey); needsIdentity = false; loginExpired = false }
+  /// t1594 (decision 320): Settings › Face ID [zh] got 401 sign_in_first (this phone's key has no fresh Coinbase sign-in, so the server won't add it).
+  /// The owner's tap runs the same local [zh] path, then the sign-in page says why. Nothing on chain, no money and no key is touched.
+  /// t1597 (decision 323): first ONE Face ID proves the key that really signs (or a fresh local key when none can), so the sign-in itself carries the
+  /// proof and the server writes that key's read grant; only then the local sign-out. Returns a line to show when it stopped (nothing signed out).
+  func signInAgainForPhone() async -> String? {
+    guard let c = await BiometricGate.unlockContext(reason: T("开启 Face ID 批准", "Turn on Face ID approvals")) else { return T(PhoneEnrollCopy.faceIDZH, "Face ID was cancelled, so this stayed off.") }
+    defer { c.invalidate() }
+    // Claude #217 guardrail: is the key registered on chain one of this phone's keys? (nil = couldn't read: never make a new key then)
+    let reg = (await PhoneKey.status())?["fingerprint"] as? String, live = PhoneKey.liveFingerprints()
+    let onPhone: Bool? = (reg == nil || live == nil) ? nil : live!.contains(reg!)
+    guard let p = PhoneKey.proveForSignIn(context: c, registeredOnPhone: onPhone) else { return T("这台 iPhone 的批准密钥这次没能确认，请再试一次。你的钱没有动。", "This iPhone's approval key couldn't be confirmed this time. Please try again. Your money didn't move.") }
+    PresignedSigninProof.save(id: p.id, r: p.r, s: p.s, x: p.x, y: p.y)
+    signOut(); loginExpired = true; return nil
+  }
   @Published var mainError: String?
   // t821: Kipurse server unreachable -> calm banner + balance straight from Base + saved activity.
   @Published var serverDown = false
@@ -527,6 +541,7 @@ final class AppModel: ObservableObject {
         if let (_, cached) = saved {
           state = cached.balanceKnown ? cached.withCachedBalance(LastBalance.load(cached.wallet ?? Operator.wallet) ?? cached.balance) : cached
           mainNeedsSignIn = false; mainError = nil
+          Task { await refreshBalanceFast() }   // t1593 (decision 318): the balance read starts now, beside the full refresh
           startPolling()   // first round = a refresh now (server state when there is a session, else the chain-only fallback)
           return
         }
@@ -561,7 +576,7 @@ final class AppModel: ObservableObject {
       if MainnetSession.load() != nil, let s = try? await MainnetSession.state(interactive: false) {
         state = agreedShown(s); mainError = nil; startPolling(); return
       }
-      if let (_, cached) = LedgerCache.load() { state = cached; Task { await refresh() }; return }
+      if let (_, cached) = LedgerCache.load() { state = cached; Task { await refreshBalanceFast() }; Task { await refresh() }; return }   // t1593
       if needsCoinbase { phoneUnbound = !needsIdentity; return }
       return
     }
@@ -601,6 +616,7 @@ final class AppModel: ObservableObject {
     case .active:
       privacyCover = false
       backgroundAt = nil
+      if !locked { Task { await refreshBalanceFast() } }   // t1593 (decision 318): balance first, in parallel
       if !locked { startPolling() }
     case .inactive: privacyCover = true
     @unknown default: break
@@ -622,10 +638,35 @@ final class AppModel: ObservableObject {
     if demo != nil { return state?.balance }
     return agreedBalance.value(for: state?.wallet ?? (Operator.wallet.isEmpty ? nil : Operator.wallet))
   }
+  /// t1606 (decision 332, Claude #213): the balance an in-app money decision may use (see DecisionBalance).
+  func decisionBalanceAtLeast(_ min: Int64, _ s: WalletState? = nil) -> Bool { DecisionBalance.atLeast(min, s ?? state, agreed: agreedBalanceNow, demo: demo != nil) }
   /// t1279 (R15): a fresh server state as shown: its balance replaced by the last two-node agreed one of this wallet (if any yet).
   func agreedShown(_ s: WalletState) -> WalletState { agreedBalance.apply(to: s, wallet: Operator.wallet.isEmpty ? nil : Operator.wallet) }
   /// t1282 (decision 156): one chain read at a time (pull-to-refresh during a long first records scan must not start a second one).
   private var chainReading = false
+  /// t1593 (decision 318, owner t1593: "[zh]"): read ONLY the USDC balanceOf (all nodes at once, first valid answer)
+  /// and show it, in parallel with everything else. It never waits for followMove, the server state, records or caps, and it does not
+  /// take `chainReading`, so a long chain read already running cannot hold the balance up. Display only: the two-node agreed read
+  /// (records, money decisions) is unchanged and still replaces this number when it lands.
+  private var balanceFastReading = false
+  func refreshBalanceFast() async {
+    guard demo == nil, isMain, !balanceFastReading else { return }
+    let w = (state?.wallet).flatMap { CoinbaseIdentity.isAddress($0) ? $0 : nil }
+      ?? (CoinbaseIdentity.isAddress(Operator.wallet) ? Operator.wallet : nil)
+    guard let w else { return }
+    balanceFastReading = true; defer { balanceFastReading = false }
+    func sameWallet(_ n: WalletState) -> Bool { n.wallet == nil || n.wallet?.lowercased() == w.lowercased() }
+    let t0 = Date()
+    guard let v = await VaultCheck.usdcBalanceFast(w) else { return }
+    guard var now = state, sameWallet(now) else { return }
+    // Only fill a balance that is unknown or the cached one ("[zh]"). A balance already shown fresh (server state / the
+    // two-node agreed read) is never replaced by this one-node answer.
+    guard !now.balanceKnown || now.balanceRefreshing else { return }
+    if now.balance != v || !now.balanceKnown || now.balanceRefreshing {
+      now = now.withFastBalance(v); state = now; LedgerCache.save(now)   // t1606 (Claude #213): marked one-node (decisions wait). Same as the existing step-0 fast read in chainBalanceFallback (t1285): one-node answer clears 「正在刷新」
+    }
+    AuthLog.note("balance", "fast-parallel ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
+  }
   func chainBalanceFallback() async {
     guard let s = state, !chainReading else { return }
     let w = s.wallet.flatMap { CoinbaseIdentity.isAddress($0) ? $0 : nil }
@@ -636,12 +677,12 @@ final class AppModel: ObservableObject {
     // t1285 (decision 156): 0) show at once: all nodes in parallel (primary CDP Node + free backups), the first valid answer wins.
     if let cur = state, sameWallet(cur), !cur.balanceKnown || cur.balanceRefreshing, let v = await VaultCheck.usdcBalanceFast(w),
        let now = state, sameWallet(now), !now.balanceKnown || now.balanceRefreshing {
-      let n = now.withBalance(v); state = n; LedgerCache.save(n); AuthLog.note("balance", "fast")
+      let n = now.withFastBalance(v); state = n; LedgerCache.save(n); AuthLog.note("balance", "fast")   // t1606 (Claude #213): one-node, decisions wait
     }
     let b = await VaultCheck.usdcBalanceAgreed(w)   // t1278 (A7): two agreeing public nodes (no Face ID); nil = failed / disagreed
     agreedBalance.record(b, wallet: w)   // t1279 (R15): nil keeps the last two-node agreed balance (never the server's number)
     // t1282: 1) the balance is shown as soon as it is read (it used to wait for the records and limits reads; until then "[zh]").
-    if var next = state, sameWallet(next), let v = agreedBalance.value(for: w), next.balance != v || !next.balanceKnown || next.balanceRefreshing {
+    if var next = state, sameWallet(next), let v = agreedBalance.value(for: w), next.balance != v || !next.balanceKnown || next.balanceRefreshing || next.balanceFastOnly {   // t1606: an agreed read clears the one-node mark
       next = next.withBalance(v); state = next; LedgerCache.save(next)
     }
     // 2) t1278 (A7) / t1282: the chain's caps (one-node find, two-node isValid confirm) win over the server's. A failed read with no
@@ -849,32 +890,35 @@ final class AppModel: ObservableObject {
     if let (_, cached) = LedgerCache.load() {
       // t1286: this wallet's last records + AI spend at once; the balance in it shows with "[zh]" until a fresh read.
       state = cached.balanceKnown ? cached.withCachedBalance(LastBalance.load(cached.wallet ?? Operator.wallet) ?? cached.balance) : cached
-      Task { await refresh() }; return
+      Task { await refreshBalanceFast() }; Task { await refresh() }; return   // t1593 (decision 318)
     }
     let w = !Operator.wallet.isEmpty ? Operator.wallet : (Unbound.wallet ?? "")
     if !w.isEmpty {
       var sh = WalletState.shell(wallet: w, owner: Operator.ownerAccount)
       if let v = LastBalance.load(w) { sh = sh.withCachedBalance(v) }   // t1285: this wallet's last balance at once, spinner until fresh
       state = sh
-      Task { await refresh() }
+      Task { await refreshBalanceFast() }; Task { await refresh() }   // t1593 (decision 318)
       return
     }
     if needsCoinbase || !PhoneKey.isPresent() { phoneUnbound = true }
   }
   /// Face ID phone session for actions that need it (pay approval / withdraw / add agent / erase). NEVER cold launch / open wallet.
+  /// t1591 (KIP-54): why the last ensurePhoneSession returned false, in words (never a secret). nil after a success.
+  var sessionFailureText: String?
   func ensurePhoneSession(reason: String = "") async -> Bool {
+    sessionFailureText = nil
     if demo != nil { return true }
     if MainnetSession.load() != nil, (try? await MainnetSession.state(interactive: false)) != nil { return true }
-    guard PhoneKey.isPresent() else { return false }
+    guard PhoneKey.isPresent() else { sessionFailureText = MainnetSession.saveErrorText(MainnetSession.Failure.noKey); return false }
     let why = reason.isEmpty ? L("确认操作") : reason
     await FaceIDUnlock.ensure()   // t1255 decision 124: Face ID locked by iOS -> passcode unlocks Face ID only (approves nothing)
-    guard let ctx = await BiometricGate.unlockContext(reason: why) else { return false }
+    guard let ctx = await BiometricGate.unlockContext(reason: why) else { sessionFailureText = T("没有通过 Face ID，这次没有读取。", "Face ID wasn't confirmed, so nothing was loaded."); return false }
     defer { ctx.invalidate() }
     do {
       let s = try await MainnetSession.state(interactive: true, context: ctx)
       state = agreedShown(s); mainNeedsSignIn = false; mainError = nil; siriSync(s); startPolling(); return true
-    } catch MainnetSession.Failure.unbound { markUnbound(); return false }
-    catch { AuthLog.record("action-signin", error); return false }
+    } catch MainnetSession.Failure.unbound { sessionFailureText = MainnetSession.saveErrorText(MainnetSession.Failure.unbound); markUnbound(); return false }
+    catch { AuthLog.record("action-signin", error); sessionFailureText = MainnetSession.saveErrorText(error); return false }
   }
   /// Kept name for call sites after Coinbase login / erase — must NOT Face ID just to land in the wallet.
   func mainSignIn() async {

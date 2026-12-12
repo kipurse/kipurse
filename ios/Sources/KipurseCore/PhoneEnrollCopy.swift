@@ -20,6 +20,19 @@ public enum PhoneEnrollCopy {
   public static let badKeyZH = "手机钥匙不对，没有开启"
   public static let noPriceZH = "暂时算不出手续费，请稍后再试"
   public static let loginZH = "登录已过期，请重新连接"
+  /// t1594 (decision 320): the server refuses "add this phone" (401 sign_in_first) until this exact key was just signed in with the owner's Coinbase account.
+  public static let signInFirstZH = "这台手机需要先用 Coinbase 重新登录一次，才能开启 Face ID 批准。你的钱没有动。"
+  public static let signInFirstEN = "This phone needs one more Coinbase sign-in before Face ID approvals can be turned on. Your money didn't move."
+  public static let signInAgainZH = "用 Coinbase 重新登录"
+  public static let signInAgainEN = "Sign in with Coinbase again"
+  public static let signInAgainNoteZH = "只退出本机登录，不动你的钱。重新登录后，Siri 付款需要再开启一次。"
+  public static let signInAgainNoteEN = "This only signs out on this phone and doesn't touch your money. After signing in again, Siri payments need to be turned on once more."
+  /// True only for the server's own "sign in first" answer (HTTP 401 + code sign_in_first). Other 401s keep the generic line and get no button.
+  public static func needsCoinbaseSignIn(_ error: Error) -> Bool {
+    let n = error as NSError
+    let code = (n.userInfo[ServerText.errorCodeKey] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+    return n.domain == "kipurse" && n.code == 401 && code == "sign_in_first"
+  }
   public static let serverZH = "启付服务器暂时出错，请稍后再试"
   public static let fallbackZH = "没能开启，请稍后再试"
 
@@ -51,6 +64,7 @@ public enum PhoneEnrollCopy {
       return T(attestZH, "The security check failed, so this stayed off.")
     }
     if n.domain == "kipurse" || !code.isEmpty {
+      if needsCoinbaseSignIn(error) { return T(signInFirstZH, signInFirstEN) }
       if n.code == 401 || code == "unauthorized" || code == "invalid_token" { return T(loginZH, "Your sign-in expired. Connect again.") }
       switch code {
       case "needs_usdc": return T(usdcZH, "The Kipurse wallet doesn't have enough USDC for the fee to turn on Face ID approvals.")
