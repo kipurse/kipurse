@@ -9,7 +9,7 @@ test('KIP-64 GasBook: close charge is kind pay -> pending top-up includes it; ta
   assert.equal(g.pendingTopUp(A,'pay'),4840n);
   assert.equal(g.tagCharge('0xC','k1','close'),1);assert.equal(g.tagCharge('0xP','k1','prepare'),1);
   assert.equal(g.tagCharge('0xP','k2','prepare'),0,'never re-tags a charge to another payment');
-  assert.deepEqual(g.chargesFor('k1'),[{role:'prepare',txHash:'0xP',charged:'3443'},{role:'close',txHash:'0xC',charged:'1397'}]);
+  assert.deepEqual(g.chargesFor('k1'),[{role:'prepare',txHash:'0xP',charged:'3443',kind:'pay'},{role:'close',txHash:'0xC',charged:'1397',kind:'pay'}]);
   assert.deepEqual(g.chargesFor('nope'),[]);
   assert.equal(g.markToppedUp(A,4840n,'0xT'),4840n);assert.equal(g.pendingTopUp(A,'pay'),0n);});
 test('KIP-64 GasBook: an old op_charges table (no ref/role columns) is migrated in place',()=>{
@@ -31,7 +31,7 @@ test('KIP-64 behaviour (Claude #280): a retried/re-reported close userOp is char
   assert.equal(g.tagCharge('0xC1','k1','close'),1,'one row only');
   assert.equal(g.markToppedUp(A,4868n,'0xT'),4868n);assert.equal(g.pendingTopUp(A,'pay'),0n);
   g.recordCharge({account:A,userOpHash:'0xU3',txHash:'0xB',charged:1402n,kind:'pay'});assert.equal(g.tagCharge('0xB','batch:0xB','close'),1);
-  assert.deepEqual(g.chargesFor('batch:0xB'),[{role:'close',txHash:'0xB',charged:'1402'}]);});
+  assert.deepEqual(g.chargesFor('batch:0xB'),[{role:'close',txHash:'0xB',charged:'1402',kind:'pay'}]);});
 test('KIP-64 engine: the batched close path tags its charge too',()=>{
   const s=fs.readFileSync(new URL('../src/v5/engine.mjs',import.meta.url),'utf8');assert.ok(s.includes("gas.tagCharge(tx.hash,part.length===1?part[0].key:'batch:'+tx.hash,'close')"));});
 test('KIP-64 (Claude #282): batched-close fees are listed on their own for the wallet status, newest first, not split per payment',()=>{

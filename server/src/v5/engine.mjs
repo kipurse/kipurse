@@ -55,7 +55,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
   // AI PAYMENT GUARDRAILS: order record per agent payment (user's words, item, merchant, budget, price evidence, tier)
   try{ledger.db.exec(`CREATE TABLE IF NOT EXISTS purchase_order(purchase_key TEXT PRIMARY KEY, created_at INTEGER NOT NULL, agent_id TEXT, payee TEXT, amount TEXT, tier TEXT, address_status TEXT, order_json TEXT NOT NULL)`);}catch{}
   const GUARD={...GUARD_DEFAULTS,...(cfg.guardrails??{})};const TL={...TIER_LIMITS,...(cfg.tierLimits??{})};
-  const gas=new GasBook(ledger.db);const txLock=inflightLock(); // failed-gas debt, 3-failure breaker, one in-flight tx per account
+  const gas=new GasBook(ledger.db);try{gas.backfillReclaimTags();}catch{}/* KIP-68 */const txLock=inflightLock(); // failed-gas debt, 3-failure breaker, one in-flight tx per account
   const p=permissionFromJson(cfg.permission);
   /* t1181 (decision 84): the engine's network + token; every off-chain limit record is pinned to it */
   const ENGINE_SCOPE=(()=>{try{return makeScope(cfg.chainId,cfg.token);}catch{return null;}})();
@@ -140,10 +140,10 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
       closeGas:n.mode==='eip3009'?BigInt(GP.x402CloseGas??60000):0n,l1FeeWei:await l1Fee(data)});
   }
   /** KIP-64 (decision 359, Claude #279): ESTIMATE of this x402 payment's own network cost = prepare + close vault userOps, measured on a Base mainnet fork
-      (t1672: prepare ~758.8k gas, close ~302.3k gas) priced at the current gas price + ETH/USD, plus the paymaster's USDC premium (default 10%).
+      (t1672: prepare ~758.8k gas, close ~302.3k gas; KIP-68: mainnet prepare 746,907 / close 267,532 -> defaults 760k / 280k) priced at the current gas price + ETH/USD, plus the paymaster's USDC premium (default 10%).
       Display only: what the wallet is actually charged stays the actual paymaster charges (zero reserve, no markup). */
   let lastNfEst=null;/* t362 (#286(4)): last live estimate, for the owner's approval card (sync view) */
-  async function x402NetworkFeeEstimate(){const pg=BigInt(cfg.userOp?.x402PrepareGas??760000),cg=BigInt(cfg.userOp?.x402CloseGas??305000),pm=BigInt(cfg.userOp?.paymasterPremiumBps??1000);
+  async function x402NetworkFeeEstimate(){const pg=BigInt(cfg.userOp?.x402PrepareGas??760000),cg=BigInt(cfg.userOp?.x402CloseGas??280000)/* KIP-68 (decision 365, Claude #299): first Base mainnet close used 267,532 gas -> 280k (never below the measured close) */,pm=BigInt(cfg.userOp?.paymasterPremiumBps??1000);
     const usdcPerEth=await ethPrice();const gp=GP.gasPriceWei!==undefined?BigInt(GP.gasPriceWei):await c.pub.getGasPrice()+BigInt(cfg.maxPriorityFeeWei??0);
     const u=g=>{const wei=g*gp;return (wei*usdcPerEth*(10000n+pm)+10n**18n*10000n-1n)/(10n**18n*10000n);};const prepare=u(pg),close=u(cg);
     const out={prepare:prepare.toString(),close:close.toString(),total:(prepare+close).toString(),estimate:true,gasPriceWei:gp.toString(),basis:'t1672 fork: prepare '+pg+' gas + close '+cg+' gas'};lastNfEst={v:out,at:Date.now()};return out;}
@@ -1293,7 +1293,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
       const used=await rd('authorizationState',[auth.from,auth.nonce],cfg.token);
       if(used){toMark.push({key:row.purchase_key,digest});continue;}
       try{
-        if(BigInt(now)>=BigInt(rs[2])){const tx=await write('reclaim',[digest],{label:'reclaim:'+digest});
+        if(BigInt(now)>=BigInt(rs[2])){const tx=await write('reclaim',[digest],{label:'reclaim:'+digest});try{gas.tagReclaim(tx.hash,row.purchase_key);}catch{}/* KIP-68 (decision 365): label only; kind stays owner */
           ledger.db.prepare(`UPDATE purchases SET state='reclaimed',settle_tx=? WHERE purchase_key=?`).run('reclaim '+tx.hash,row.purchase_key);out.push({key:row.purchase_key,digest,state:'reclaimed',txHash:tx.hash});continue;}
         out.push({key:row.purchase_key,digest,state:'waiting',validBefore:rs[2].toString()});
       }catch(e){out.push({key:row.purchase_key,digest,state:'error',error:errText(e)});}
@@ -1425,6 +1425,14 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
    *  One executor per tenant (KMS later), so a compromised executor can at most pause one tenant for 24 h. */
   async function pause(){const tx=await write('pause',[p],{label:'pause'});const cnow=await chainNow();return {state:'paused',txHash:tx.hash,expiresAt:cnow+86400,note:'executor pause auto-expires after 24h; the owner can unpause earlier',unpause:walletCall('setPaused',[false])};}
 
+  /** KIP-68 (decision 365, Claude #297): network fee of earlier payments, paid at cost from the fee reserve, that the NEXT payment tops back up
+   *  (same rule as networkFeeFor: 'pay' charges; 'owner' charges only while the reserve is below its floor; capped at the owner's maxNetworkFee).
+   *  Read-only view; never changes what is charged. 0 -> nextPayment "0" (the app shows nothing). */
+  function pendingNetworkFeeView(vaultBalance){try{if(gasMode!=='userop')return null;const pay=gas.pendingTopUp(p.account,'pay'),own=gas.pendingTopUp(p.account,'owner');
+    const minBuf=BigInt(cfg.userOp?.minVaultBufferAtomic??(B('maxNetworkFee')*2n));let t=pay+(own>0n&&BigInt(vaultBalance??0n)<minBuf?own:0n);const cap=B('maxNetworkFee');if(t>cap)t=cap;
+    const usd=a=>{const s=a.toString().padStart(7,'0');return s.slice(0,-6)+'.'+s.slice(-6);};
+    return {nextPaymentAtomic:t.toString(),nextPaymentUsdc:usd(t),fromPayments:pay.toString(),ownerActions:own.toString(),
+      note:'network fee of earlier payments, already paid at cost from the fee reserve; the next payment tops it back up at cost (no markup). Not an extra charge.'};}catch{return null;}}
   async function status(){
     reconcileSubmitted().catch(()=>{});/* t1264: status reads settle sends whose outcome was lost (non-blocking) */
     const s=await chainState(null,null,null);const f=await fee();const vault=await rd('vaultAddress',[p.account]);const pausedUntil=await rd('pausedUntil',[p.account]).catch(()=>0n);
@@ -1434,6 +1442,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
       registry:lc(P.registry)===lc(ZERO)?null:P.registry,protocolFee:{ppm:f.ppm,percent:Number(f.ppm)/10000,cap:'none',minimum:'none',paidBy:'payer (merchant pays 0)',recipient:f.recipient,controller:f.controller??null,ownerAccepted:{maxFeePpm:P.maxFeePpm}},
       networkFee:{rule:'actual gas cost of each payment, in USDC, no markup; never subsidized',ownerMaxPerPayment:P.maxNetworkFee,marginBps:GP.marginBps??0,
         ethUsd:GP.usdcPerEth!==undefined?'fixed (testnet config)':GP.oracle?'live Chainlink ETH/USD':'unset',priceCheck:lastPriceCheck,outstandingFailedGas:gas.outstanding(p.account)},
+      pendingNetworkFee:pendingNetworkFeeView(vb),
       vault:{address:vault,balance:vb,reserved:vr,batchCloseGas:(()=>{try{return gas.batchCloses(p.account);}catch{return [];}})()},gatewayTestLimit:cfg.maxPaymentAtomic??null,validFrom:p.start,validUntil:p.end,expiry:expiryReminders(p,{now:s.cnow})});
   }
   async function limits({agentId=agentDefault}={}){

@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "description": "A small TEST shop that sells tiny items for USDC on Base through a ExampleShop-shaped agent order API (each order gets a new deposit address).",
-  "engines": { "node": ">=24.0.0" },
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "start": "node bin/server.mjs",
     "test": "node --test test/*.test.mjs"
@@ -12,5 +14,8 @@
   "dependencies": {
     "viem": "2.57.7"
   },
-  "license": "AGPL-3.0-only"
+  "license": "AGPL-3.0-only",
+  "overrides": {
+    "ws": "8.23.2"
+  }
 }

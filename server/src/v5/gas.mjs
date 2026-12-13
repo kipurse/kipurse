@@ -37,9 +37,16 @@ export class GasBook{
     if(left===0n)break;const open=BigInt(r.charged)-BigInt(r.topped);const take=open<left?open:left;this.db.prepare(`UPDATE op_charges SET topped=topped+?,topped_tx=? WHERE id=?`).run(Number(take),txHash??null,r.id);left-=take;}
     return BigInt(amount)-left;}
   /** KIP-64: tag the charge(s) recorded for one bundle tx with the payment they belong to (display only; never changes amounts). */
-  tagCharge(txHash,ref,role){if(!txHash||!ref)return 0;return this.db.prepare(`UPDATE op_charges SET ref=?,role=? WHERE lower(tx_hash)=lower(?) AND ref IS NULL`).run(String(ref),role==='close'?'close':'prepare',String(txHash)).changes;}
+  tagCharge(txHash,ref,role){if(!txHash||!ref)return 0;return this.db.prepare(`UPDATE op_charges SET ref=?,role=? WHERE lower(tx_hash)=lower(?) AND ref IS NULL`).run(String(ref),role==='close'||role==='reclaim'?role:'prepare',String(txHash)).changes;}
   /** KIP-64: the actual vault userOp charges of one payment: [{role,txHash,charged}] (atomic USDC strings), prepare first. */
-  chargesFor(ref){return this.db.prepare(`SELECT role,tx_hash,charged FROM op_charges WHERE ref=? ORDER BY CASE role WHEN 'prepare' THEN 0 ELSE 1 END,id`).all(String(ref)).map(r=>({role:r.role,txHash:r.tx_hash,charged:String(r.charged)}));}
+  /* KIP-68 (decision 365, Claude #299): + kind ('pay' = topped back up with the next payment; 'owner' = paid from the owner's fee reserve, e.g. role 'reclaim') */
+  chargesFor(ref){return this.db.prepare(`SELECT role,tx_hash,charged,kind FROM op_charges WHERE ref=? ORDER BY CASE role WHEN 'prepare' THEN 0 WHEN 'close' THEN 1 ELSE 2 END,id`).all(String(ref)).map(r=>({role:r.role,txHash:r.tx_hash,charged:String(r.charged),kind:r.kind==='owner'?'owner':'pay'}));}
+  /** KIP-68 (decision 365, Claude #299): label an expired payment's reclaim userOp charge with that payment (ref + role=reclaim). Display only:
+   *  the charge keeps kind='owner' (fee reserve; not billed to the next payment unless the reserve runs low), amounts never change. */
+  tagReclaim(txHash,ref){if(!txHash||!ref)return 0;return this.db.prepare(`UPDATE op_charges SET ref=?,role='reclaim' WHERE lower(tx_hash)=lower(?) AND ref IS NULL`).run(String(ref),String(txHash)).changes;}
+  /** KIP-68: older reclaims (before KIP-68) were recorded untagged; tag them from purchases.settle_tx = 'reclaim <tx>'. Labels only, idempotent. */
+  backfillReclaimTags(){try{return this.db.prepare(`UPDATE op_charges SET role='reclaim',ref=(SELECT p.purchase_key FROM purchases p WHERE lower(p.settle_tx)=lower('reclaim '||op_charges.tx_hash) LIMIT 1)
+      WHERE ref IS NULL AND tx_hash IS NOT NULL AND EXISTS(SELECT 1 FROM purchases p WHERE lower(p.settle_tx)=lower('reclaim '||op_charges.tx_hash))`).run().changes;}catch{return 0;}}
   /** KIP-64 (Claude #282): network fee of batched closes (one markSettled for several payments): shown as its own line, never split per payment. */
   batchCloses(account){return this.db.prepare(`SELECT tx_hash,charged,at FROM op_charges WHERE account=? AND ref LIKE 'batch:%' ORDER BY id DESC LIMIT 50`).all(account.toLowerCase()).map(r=>({txHash:r.tx_hash,charged:String(r.charged),at:r.at}));}
   charges(account){return this.db.prepare(`SELECT * FROM op_charges WHERE account=? ORDER BY id`).all(account.toLowerCase());}
