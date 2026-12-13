@@ -1,0 +1,48 @@
+{
+ "schema": "kipurse.discover.catalog.v1",
+ "version": 1,
+ "issued_at": "2026-12-12T18:00:00Z",
+ "expires_at": "2027-01-11T18:00:00Z",
+ "key_id": "discover-test",
+ "revoked_ids": [],
+ "merchants": [
+  {
+   "id": "exampleshop",
+   "category": "spend",
+   "status": "coming_soon",
+   "name_zh": "ExampleShop",
+   "name_en": "ExampleShop",
+   "summary_zh": "给你的作品竞价展示位，按订单用 USDC 付款。",
+   "summary_en": "Bid for showcase slots for your work; pay each order in USDC.",
+   "domain": "shop.example",
+   "https_url": "https://shop.example/",
+   "mcp_url": "https://shop.example/api/mcp",
+   "discovery_url": "https://shop.example/.well-known/agent-commerce.json",
+   "payment_protocols": [
+    "merchant_order"
+   ],
+   "affiliation": "kipurse_team",
+   "tags": [
+    "publishing"
+   ]
+  },
+  {
+   "id": "bitrefill-esim",
+   "category": "spend",
+   "status": "coming_soon",
+   "name_zh": "Bitrefill eSIM",
+   "name_en": "Bitrefill eSIM",
+   "summary_zh": "候选：出行用的 eSIM 流量，在 App 外交付，须单独评估。",
+   "summary_en": "Candidate: travel eSIM data delivered outside the app; under separate review.",
+   "domain": "bitrefill.com",
+   "https_url": "https://bitrefill.com/",
+   "payment_protocols": [
+    "x402"
+   ],
+   "affiliation": "none",
+   "tags": [
+    "esim"
+   ]
+  }
+ ]
+}

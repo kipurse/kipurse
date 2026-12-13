@@ -1,0 +1,98 @@
+{
+ "schema": "kipurse.discover.compliance.v1",
+ "note": "Public legal pages per catalog id, checked by gate 3. browser_verified is a recorded human browser check, used only when an automatic fetch hits a bot wall (needs_browser_check).",
+ "merchants": {
+  "bitrefill-esim": {
+   "terms": "https://www.bitrefill.com/terms/",
+   "privacy": "https://www.bitrefill.com/privacy/",
+   "contact": "mailto:support@bitrefill.com",
+   "browser_verified": {
+    "at": "2026-12-12",
+    "by": "desktop browser (t1655)",
+    "operator": "AIRFILL PREPAID AB (SE 559001-6035)",
+    "esim_carrier": "ESIM Go Limited (UK 12465777)",
+    "note": "Terms allow automated access by Agents; Section 29 agent purchase = customer purchase, not resale; eSIM must be activated within 12 months. Recheck Section 29 before active."
+   }
+  },
+  "directmail": {
+   "terms": "https://directmailamerica.com/terms",
+   "privacy": "https://directmailamerica.com/privacy",
+   "contact": "mailto:support@directmailamerica.com"
+  },
+  "emboss-fax": {
+   "terms": "https://getemboss.ai/terms",
+   "privacy": "https://getemboss.ai/privacy",
+   "contact": "mailto:contact@getemboss.ai"
+  },
+  "financialreports": {
+   "terms": "https://financialreports.eu/terms/",
+   "privacy": "https://financialreports.eu/data-privacy/",
+   "contact": "mailto:support@financialfilings.com"
+  },
+  "exa": {
+   "terms": "https://exa.ai/terms",
+   "privacy": "https://exa.ai/privacy",
+   "contact": "https://exa.ai/"
+  },
+  "parallel": {
+   "terms": "https://parallel.ai/terms-of-service",
+   "privacy": "https://parallel.ai/privacy-policy",
+   "contact": "https://parallel.ai/"
+  },
+  "newstex": {
+   "terms": "https://www.newstex.com/terms-of-use",
+   "privacy": "https://newstex.com/privacy-policy",
+   "contact": "https://www.newstex.com/"
+  },
+  "massive": {
+   "terms": "https://massive.com/legal/terms",
+   "privacy": "https://massive.com/privacy",
+   "contact": "https://massive.com/"
+  },
+  "financialdatasets": {
+   "terms": "https://www.financialdatasets.ai/terms-of-use",
+   "privacy": "https://financialdatasets.ai/privacy-policy",
+   "contact": "https://www.financialdatasets.ai/"
+  },
+  "browserbase": {
+   "terms": "https://www.browserbase.com/terms",
+   "privacy": "https://browserbase.com/privacy",
+   "contact": "https://www.browserbase.com/"
+  },
+  "browseruse": {
+   "terms": "https://browser-use.com/legal/terms-of-service",
+   "privacy": "https://browser-use.com/privacy",
+   "contact": "https://browser-use.com/"
+  },
+  "mrscraper": {
+   "terms": "https://mrscraper.com/terms-of-use",
+   "privacy": "https://mrscraper.com/privacy-policy",
+   "contact": "https://mrscraper.com/"
+  },
+  "telnyx-stt": {
+   "terms": "https://telnyx.com/terms-and-conditions-of-service",
+   "privacy": "https://telnyx.com/privacy",
+   "contact": "https://telnyx.com/"
+  },
+  "agentmail": {
+   "terms": "https://agentmail.to/legal/terms",
+   "privacy": "https://agentmail.to/legal/privacy",
+   "contact": "https://agentmail.to/"
+  },
+  "exampleshop": {
+   "terms": "https://shop.example/terms",
+   "privacy": "https://shop.example/privacy",
+   "contact": "https://shop.example/"
+  },
+  "zinc": {
+   "terms": "https://www.zinc.com/legal/terms",
+   "privacy": "https://www.zinc.com/legal/privacy",
+   "contact": "mailto:support@zinc.com"
+  },
+  "giftpulse-topup": {
+   "terms": "https://giftpulse.theaslangroupllc.com/terms.html",
+   "privacy": "https://giftpulse.theaslangroupllc.com/privacy.html",
+   "contact": "mailto:info@theaslangroupllc.com"
+  }
+ }
+}

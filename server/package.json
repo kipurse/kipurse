@@ -10,7 +10,8 @@
   "scripts": {
     "start": "node kit/server.mjs",
     "test": "KIPURSE_OPERATOR_CONFIG=/nonexistent/operator.json KIPURSE_DEMO=1 KIPURSE_PUBLIC_URL= node --test test/*.test.mjs",
-    "check": "cd .. && node scripts/guard.mjs"
+    "check": "cd .. && node scripts/guard.mjs",
+    "accept:ci": "node scripts/merchant-acceptance.mjs --gate static"
   },
   "dependencies": {
     "@coinbase/cdp-sdk": "1.58.0",

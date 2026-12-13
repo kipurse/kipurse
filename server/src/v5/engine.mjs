@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {createDiscoverMarker} from './discover-mark.mjs';import {createBundledDiscover} from './discover-bundled.mjs';/* t1654 */
+import {hideListFromEnv} from './merchant-acceptance.mjs';/* t1655 #265 */
 // Kipurse V5 pay engine (M2, 2026-10-17), the V5 mode next to the V4 engine (src/v4/engine.mjs keeps serving V4).
 // parse -> preflight (amount + protocol fee + network fee quote, per-cap maxPayable) -> claim (shared ledger, canonical key) -> pay -> record.
 // Payee and amount come ONLY from parsed protocol data (detector). The adapter enforces per-payment caps on the AMOUNT and
@@ -53,8 +55,10 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
   /* t1181 (decision 84): the engine's network + token; every off-chain limit record is pinned to it */
   const ENGINE_SCOPE=(()=>{try{return makeScope(cfg.chainId,cfg.token);}catch{return null;}})();
   const AU=createApprovalUse(ledger.db);/* t1181: one owner approval = one x402 reservation (server side; contract fix on the branch) */
-  const MD=createMandates({db:ledger.db,wallet:p.account,scope:ENGINE_SCOPE,costParams:()=>costParams(),walletCaps:()=>({single:B('single'),daily:B('daily'),term:B('term')}),nameOf:a=>{try{return nameOf(a);}catch{return null;}},onProposal:v=>{try{cfg.onMandateProposal?.(v);}catch{}}});
-  const ASK=createOwnerAsks({db:ledger.db});/* t1170 decision 82: owner asks (new payee above an AI auto limit) */
+  const MD=createMandates({db:ledger.db,wallet:p.account,scope:ENGINE_SCOPE,costParams:()=>costParams(),walletCaps:()=>({single:B('single'),daily:B('daily'),term:B('term')}),nameOf:a=>{try{return nameOf(a);}catch{return null;}},onProposal:v=>{try{cfg.onMandateProposal?.(v);}catch{}},discoverOf:x=>DMK(x)});
+  const ASK=createOwnerAsks({db:ledger.db});
+  /* t1654 decision 353: display-only Discover marker on new-payee cards (bundled catalog; active + not hidden only) */
+  let BDD=null;const DMK=createDiscoverMarker({recommendedFor:h=>(cfg.bundledDiscover??(BDD??=createBundledDiscover({hideList:()=>cfg.discoverHideList?.()??hideListFromEnv()}))).recommendedFor(h),askGet:id=>ASK.get(id)});/* t1170 decision 82: owner asks (new payee above an AI auto limit) */
   const OWNER_OK=Symbol('ownerApprovedAsk');/* set only by payApprovedByOwner (server code after the owner's Face ID); never reachable from AI JSON */
   /* t1278 S2: a signed order the SERVER fetched / built itself (autoSignedOrder, signed54, V5.1 attestor, layered attestor). Only these may be
      unbound (payer = 0); an order that came from the AI must name this wallet as payer, on every suite. Never reachable from AI JSON. */

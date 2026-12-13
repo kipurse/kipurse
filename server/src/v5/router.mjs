@@ -2,7 +2,7 @@
 // MULTI-USER ROUTER (open core). Every public request is pinned to exactly ONE wallet before any handler runs, and a credential
 // that belongs to another wallet is refused (resolveTenant). Global, wallet-less endpoints: wallet discovery (/phone/find) and new-user
 // setup (/onboard/new). Operator code only passes parameters (rate limits, cache size); it cannot change these rules.
-import {randomBytes} from 'node:crypto';import {resolveTenant,sha256,followMoved} from './tenancy.mjs';import {kvKey,rlHash} from './store.mjs';import {approverHint} from './phone-signer.mjs';import {createSanctions} from './sanctions.mjs';import {refuseIfSandboxNoMainnet} from './sandbox-lock.mjs';
+import {randomBytes} from 'node:crypto';import {handleQuoteHttp} from './discover-bundled.mjs';import {resolveTenant,sha256,followMoved} from './tenancy.mjs';import {kvKey,rlHash} from './store.mjs';import {approverHint} from './phone-signer.mjs';import {createSanctions} from './sanctions.mjs';import {refuseIfSandboxNoMainnet} from './sandbox-lock.mjs';import {handleCatalogHttp} from './discover-catalog.mjs';
 export const FIND_MSG=n=>'Kipurse find wallet v1\nnonce:'+n;
 const HEX=/^(0x)?[0-9a-fA-F]{1,64}$/,NONCE=/^[0-9a-f]{48}$/;
 /** t796 M2: write limits per client (salted IP hash) + global caps; every counter lives in the KV with a TTL = its window. */
@@ -45,7 +45,7 @@ export function createMcpPool({create,maxIdle=4}){const idle=new Map();let made=
     async release(agentId,s){try{await s.close();}catch{return;}const q=idle.get(agentId)??[];if(q.length<maxIdle){q.push(s);idle.set(agentId,q);}},
     stats:()=>({made,reused,idle:[...idle.values()].reduce((a,l)=>a+l.length,0)}),clear:()=>idle.clear()};}
 /** The public request handler. deps: reg, index, kv, obs, tenants (createTenantCache), legacy(), env, verifyP256, onboardNew, rl:{ip,tenant}. */
-export function createAgentRouter({reg,index,kv,obs,tenants,legacy=()=>null,env={},verifyP256,onboardNew,signin,deposit=null,deployV53=null,deployV54=null,migrateV54=null,signV55=null,rl,sanctions=null,onWrite=null/* t1407 decision 192: (wallet,method,path,status) after a tenant request finishes */,moveExecPub=null}){
+export function createAgentRouter({reg,index,kv,obs,tenants,legacy=()=>null,env={},verifyP256,onboardNew,signin,deposit=null,deployV53=null,deployV54=null,migrateV54=null,signV55=null,rl,sanctions=null,onWrite=null/* t1407 decision 192: (wallet,method,path,status) after a tenant request finishes */,moveExecPub=null,discover=null/* t1633 decision 347: V1.1 signed Discover catalog store */,quotes=null/* t1661 decision 357: bundled-catalog live quote cache */}){
   /* t1268: live + bundled sanctions list dates for the local monitor. Dates and counts only (no addresses). */
   let SAN=null;const sanctionsInfo=sanctions??(()=>{try{const i=(SAN??=createSanctions({pub:null,oracle:null})).info();return {snapshotDate:i.snapshotDate??null,count:i.count??null,liveDate:i.liveDate??null,liveFetchedAt:i.liveFetchedAt??null,liveCount:i.liveCount??null};}catch{return null;}});
   const j=(res,c,o,h={})=>{res.writeHead(c,{'content-type':'application/json','cache-control':'no-store',...h});res.end(JSON.stringify(o));};
@@ -63,8 +63,12 @@ export function createAgentRouter({reg,index,kv,obs,tenants,legacy=()=>null,env=
     if(u.pathname==='/metrics'&&req.method==='GET'&&!req.headers['cf-connecting-ip']){res.writeHead(200,{'content-type':'text/plain; version=0.0.4'});return res.end(obs.metrics()+`kipurse_tenants ${reg.count()}\nkipurse_tenants_loaded ${tenants.size()}\n`);}
     const locked=refuseIfSandboxNoMainnet(u.pathname,env);if(locked)return J(locked[0],locked[1]);
     if(u.pathname.length>512||String(req.headers.authorization??'').length>4096)return J(414,{error:'too_long'});
+    /* t1633 (decision 347): public read-only signed Discover catalog, wallet-less; only VERIFIED bytes, else 503 catalog_unavailable */
+    if(u.pathname==='/discover/catalog.v1.json'&&await handleCatalogHttp(req,res,u,discover))return;
     const ip=String(req.headers['cf-connecting-ip']??req.socket?.remoteAddress??'');
     if(rl.ip.hit('ip',ipKey(ip)))return J(429,{error:'rate_limited'},{'retry-after':'30'});
+    /* t1661 (decision 357): App live quote, after the per-IP limiter; only the fixed catalog domain + path, id is the only input */
+    if(u.pathname.startsWith('/discover/quote/')&&await handleQuoteHttp(req,res,u,quotes))return;
     if(req.method==='POST'){const big=(deployV53&&u.pathname==='/deploy-v53/paymaster')||(deployV54&&u.pathname==='/deploy-v54/paymaster')||(migrateV54&&u.pathname==='/migrate-v54/paymaster')||(signV55&&u.pathname==='/v55/paymaster');   // t1214: V5.4 deploy (~25 KB init code) / migration (approver init code)   // t1187: the deploy op carries ~46 KB of init code
       if(!big&&Number(req.headers['content-length']??0)>65536)return J(413,{error:'too_large'});if(big&&Number(req.headers['content-length']??0)>196608)return J(413,{error:'too_large'});
       const local=!req.headers['cf-connecting-ip']&&/^(127\.|::1$|::ffff:127\.)/.test(String(req.socket?.remoteAddress??''));const lim=local?null:writeLimited(kv,u.pathname,ip,{known:w=>{try{return !!reg.get(w);}catch{return false;}}});   // local ops/tests bypass; public traffic always arrives via the tunnel with cf-connecting-ip

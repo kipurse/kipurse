@@ -1,0 +1,519 @@
+{
+ "schema": "kipurse.discover.bundled.v1",
+ "version": 1,
+ "merchants": [
+  {
+   "id": "exa",
+   "name_zh": "Exa 网页搜索",
+   "name_en": "Exa Web Search",
+   "domain": "api.exa.ai",
+   "category": "spend",
+   "group": "search_info",
+   "keywords_zh": [
+    "网页搜索",
+    "查资料",
+    "读网页",
+    "最新消息"
+   ],
+   "keywords_en": [
+    "web search",
+    "research",
+    "read page"
+   ],
+   "data_sent": [
+    "query"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "POST",
+    "path": "/search"
+   }
+  },
+  {
+   "id": "parallel",
+   "name_zh": "Parallel 深度研究",
+   "name_en": "Parallel Deep Research",
+   "domain": "parallelmpp.dev",
+   "category": "spend",
+   "group": "search_info",
+   "keywords_zh": [
+    "深度研究",
+    "调研",
+    "竞品分析",
+    "带出处"
+   ],
+   "keywords_en": [
+    "deep dive",
+    "report",
+    "sources"
+   ],
+   "data_sent": [
+    "query"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "POST",
+    "path": "/api/search"
+   }
+  },
+  {
+   "id": "newstex",
+   "name_zh": "Newstex 正版新闻",
+   "name_en": "Newstex Licensed News",
+   "domain": "mcp.newstex.com",
+   "category": "spend",
+   "group": "search_info",
+   "keywords_zh": [
+    "新闻",
+    "热点",
+    "看报道",
+    "媒体原文"
+   ],
+   "keywords_en": [
+    "news",
+    "headlines",
+    "articles"
+   ],
+   "data_sent": [
+    "query"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "GET",
+    "path": "/x402/trending"
+   }
+  },
+  {
+   "id": "massive",
+   "name_zh": "Massive 美股行情",
+   "name_en": "Massive US Stocks",
+   "domain": "agent.massive.com",
+   "category": "spend",
+   "group": "search_info",
+   "keywords_zh": [
+    "股票行情",
+    "美股",
+    "股价",
+    "涨跌"
+   ],
+   "keywords_en": [
+    "stocks",
+    "quotes",
+    "market data"
+   ],
+   "data_sent": [
+    "query"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "GET",
+    "path": "/v2/snapshot/locale/us/markets/stocks/tickers/AAPL"
+   }
+  },
+  {
+   "id": "financialdatasets",
+   "name_zh": "Financial Datasets 公司财报",
+   "name_en": "Financial Datasets",
+   "domain": "api.financialdatasets.ai",
+   "category": "spend",
+   "group": "search_info",
+   "keywords_zh": [
+    "公司财报",
+    "季报",
+    "年报",
+    "SEC"
+   ],
+   "keywords_en": [
+    "financials",
+    "filings",
+    "earnings"
+   ],
+   "data_sent": [
+    "query"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "GET",
+    "path": "/financials/income-statements?ticker=AAPL"
+   }
+  },
+  {
+   "id": "browserbase",
+   "name_zh": "Browserbase 云浏览器",
+   "name_en": "Browserbase Cloud Browser",
+   "domain": "x402.browserbase.com",
+   "category": "spend",
+   "group": "tools",
+   "keywords_zh": [
+    "云浏览器",
+    "打开网页",
+    "动态网页"
+   ],
+   "keywords_en": [
+    "browser",
+    "open site",
+    "web page"
+   ],
+   "data_sent": [
+    "url"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "POST",
+    "path": "/browser/session/create"
+   }
+  },
+  {
+   "id": "browseruse",
+   "name_zh": "Browser Use 网页代办",
+   "name_en": "Browser Use Web Tasks",
+   "domain": "x402.api.browser-use.com",
+   "category": "spend",
+   "group": "tools",
+   "keywords_zh": [
+    "网页代办",
+    "自动填表",
+    "比价",
+    "代点网页"
+   ],
+   "keywords_en": [
+    "web task",
+    "fill forms",
+    "automation"
+   ],
+   "data_sent": [
+    "query"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "POST",
+    "path": "/api/v3/sessions"
+   }
+  },
+  {
+   "id": "mrscraper",
+   "name_zh": "MrScraper 网页截图",
+   "name_en": "MrScraper Screenshots",
+   "domain": "api.mrscraper.com",
+   "category": "spend",
+   "group": "tools",
+   "keywords_zh": [
+    "网页截图",
+    "长截图",
+    "留证",
+    "抓取网页"
+   ],
+   "keywords_en": [
+    "screenshot",
+    "capture page",
+    "scrape"
+   ],
+   "data_sent": [
+    "url"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "GET",
+    "path": "/v1/cdp/get-screenshot?url=https://example.com"
+   }
+  },
+  {
+   "id": "telnyx-stt",
+   "name_zh": "Telnyx 语音转文字",
+   "name_en": "Telnyx Transcription",
+   "domain": "x402.telnyx.com",
+   "category": "spend",
+   "group": "tools",
+   "keywords_zh": [
+    "语音转文字",
+    "会议记录",
+    "录音转写"
+   ],
+   "keywords_en": [
+    "transcribe",
+    "voice memo",
+    "recording"
+   ],
+   "data_sent": [
+    "audio"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "POST",
+    "path": "/v1/audio/transcriptions"
+   }
+  },
+  {
+   "id": "agentmail",
+   "name_zh": "AgentMail AI 专属邮箱",
+   "name_en": "AgentMail Inbox",
+   "domain": "x402.api.agentmail.to",
+   "category": "spend",
+   "group": "life_business",
+   "keywords_zh": [
+    "发邮件",
+    "收邮件",
+    "AI邮箱",
+    "验证邮件"
+   ],
+   "keywords_en": [
+    "email",
+    "inbox",
+    "send mail"
+   ],
+   "data_sent": [
+    "text",
+    "contact"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "POST",
+    "path": "/v0/inboxes"
+   }
+  },
+  {
+   "id": "bitrefill-esim",
+   "name_zh": "Bitrefill 出行 eSIM",
+   "name_en": "Bitrefill Travel eSIM",
+   "domain": "api.bitrefill.com",
+   "category": "spend",
+   "group": "life_business",
+   "keywords_zh": [
+    "出国流量",
+    "上网卡",
+    "漫游",
+    "eSIM"
+   ],
+   "keywords_en": [
+    "esim",
+    "travel data",
+    "roaming"
+   ],
+   "data_sent": [
+    "query"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "GET",
+    "path": "/x402/esims/search?country=JP"
+   }
+  },
+  {
+   "id": "exampleshop",
+   "name_zh": "ExampleShop 发布推广",
+   "name_en": "ExampleShop Listings",
+   "domain": "shop.example",
+   "category": "spend",
+   "group": "life_business",
+   "keywords_zh": [
+    "发布网站",
+    "推广产品",
+    "上架",
+    "排名"
+   ],
+   "keywords_en": [
+    "publish",
+    "promote",
+    "listing"
+   ],
+   "data_sent": [
+    "url"
+   ],
+   "affiliation": "kipurse_team",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "merchant_order"
+   ]
+  },
+  {
+   "id": "directmail",
+   "name_zh": "DirectMail 美国实体信件",
+   "name_en": "DirectMail US Letters",
+   "domain": "directmailamerica.com",
+   "category": "spend",
+   "group": "life_business",
+   "keywords_zh": [
+    "寄信",
+    "挂号信",
+    "明信片",
+    "邮寄"
+   ],
+   "keywords_en": [
+    "mail letter",
+    "certified",
+    "postcard"
+   ],
+   "data_sent": [
+    "file",
+    "contact"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "POST",
+    "path": "/api/v1/orders"
+   }
+  },
+  {
+   "id": "emboss-fax",
+   "name_zh": "Emboss 在线传真",
+   "name_en": "Emboss Online Fax",
+   "domain": "api.getemboss.ai",
+   "category": "spend",
+   "group": "life_business",
+   "keywords_zh": [
+    "发传真",
+    "传真",
+    "医疗表格"
+   ],
+   "keywords_en": [
+    "fax",
+    "send fax"
+   ],
+   "data_sent": [
+    "file",
+    "contact"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "POST",
+    "path": "/pay/fax"
+   }
+  },
+  {
+   "id": "financialreports",
+   "name_zh": "FinancialReports 全球公司公告",
+   "name_en": "FinancialReports Global",
+   "domain": "api.financialreports.eu",
+   "category": "spend",
+   "group": "search_info",
+   "keywords_zh": [
+    "全球公告",
+    "年报",
+    "港股欧股",
+    "上市公司"
+   ],
+   "keywords_en": [
+    "filings",
+    "annual"
+   ],
+   "data_sent": [
+    "query"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ],
+   "quote": {
+    "method": "GET",
+    "path": "/api/filings/"
+   }
+  },
+  {
+   "id": "zinc",
+   "name_zh": "Zinc 网购代买",
+   "name_en": "Zinc Shop For Me",
+   "domain": "api.zinc.com",
+   "category": "spend",
+   "group": "life_business",
+   "keywords_zh": [
+    "网购代买",
+    "亚马逊",
+    "代买",
+    "寄到家"
+   ],
+   "keywords_en": [
+    "shop for me",
+    "amazon",
+    "buy online"
+   ],
+   "data_sent": [
+    "text",
+    "contact"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ]
+  },
+  {
+   "id": "giftpulse-topup",
+   "name_zh": "GiftPulse 话费充值",
+   "name_en": "GiftPulse Mobile Top-up",
+   "domain": "giftpulse.theaslangroupllc.com",
+   "category": "spend",
+   "group": "life_business",
+   "keywords_zh": [
+    "话费充值",
+    "手机充值",
+    "充话费"
+   ],
+   "keywords_en": [
+    "top-up",
+    "airtime",
+    "phone credit"
+   ],
+   "data_sent": [
+    "contact"
+   ],
+   "affiliation": "none",
+   "status": "coming_soon",
+   "payment_protocols": [
+    "x402"
+   ]
+  }
+ ]
+}

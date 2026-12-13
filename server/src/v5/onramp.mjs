@@ -7,6 +7,7 @@
 // t1488s: production Hosted is CLOSED (owner 10:12 PM CT 12-01); only Apple Pay Headless is live. Sandbox Hosted stays fail-closed (decision 212).
 // t1421 re-review R1: sandbox Hosted uses Coinbase v2 /platform/v2/onramp/sessions so partnerUserRef and destination are bound server-side (single-use onrampUrl).
 import {readFileSync,existsSync} from 'node:fs';import {randomBytes} from 'node:crypto';
+import {redactEsimText} from './esim-guard.mjs';/* t1655 */
 export const CDP_HOST='api.cdp.coinbase.com';
 export const ONRAMP_HOST='api.developer.coinbase.com',ONRAMP_PATH='/onramp/v1/token',PAY_URL='https://pay.coinbase.com/buy/select-asset';
 const ADDR=/^0x[0-9a-fA-F]{40}$/,REF=/^(sandbox-)?kp-[0-9a-f]{24}$/;const lc=s=>String(s??'').toLowerCase();
@@ -107,7 +108,7 @@ export function maskLogAddress(a){
   return ADDR.test(s)?s.slice(0,6)+'…'+s.slice(-4):'?';
 }
 export function redactLogText(s,lim=200){
-  return String(s??'').slice(0,lim)
+  return redactEsimText(String(s??'')).slice(0,lim)   // t1655: eSIM LPA codes never reach logs
     .replace(/0x[0-9a-fA-F]{40}/g,m=>m.slice(0,6)+'…'+m.slice(-4))
     .replace(/-----BEGIN[\s\S]+?-----END[^\n]+-----/g,'[redacted]')
     .replace(/\b(bearer\s+)[A-Za-z0-9._\-+=\/]+/gi,'$1[redacted]')
