@@ -70,8 +70,8 @@ export function askQuestion({name,payee,amountAtomic,note}){const amt=fmtUsdc(Bi
   return {zh,en};}
 
 /** AI-facing view of an ask (same shape for kipurse_buy, kipurse_pay, /v1/pay, Siri, kipurse_approval_status). Amounts: decimal USDC + *Atomic. */
-export function askView(a,{lang}={}){const q=askQuestion({name:a.name,payee:a.payee,amountAtomic:a.amount,note:a.note});const pick=(z,e)=>lang==='en'?e:lang==='zh'?z:z+' / '+e;
-  const base={approvalId:a.approvalId,payee:a.payee,payeeShort:short(a.payee),payee_name:a.name??null,amount:fmtUsdc(BigInt(a.amount)),amountAtomic:String(a.amount),purpose_note:a.note??null,expiresAt:new Date(a.expiresAt).toISOString()};
+export function askView(a,{lang,fees}={}){const q=askQuestion({name:a.name,payee:a.payee,amountAtomic:a.amount,note:a.note});const pick=(z,e)=>lang==='en'?e:lang==='zh'?z:z+' / '+e;
+  const base={approvalId:a.approvalId,payee:a.payee,payeeShort:short(a.payee),payee_name:a.name??null,amount:fmtUsdc(BigInt(a.amount)),amountAtomic:String(a.amount),purpose_note:a.note??null,expiresAt:new Date(a.expiresAt).toISOString(),...(fees?{fees}:{})};/* t362: fee estimate shown on the owner's card (display only) */
   if(a.state==='pending')return {...base,decision:'ask_owner',state:'awaiting_owner_approval',nothingPaid:true,ask_owner_question:q,say_to_user:pick(q.zh,q.en),
     next_step:'relay_ask_owner_question_then_poll_kipurse_approval_status_with_approvalId (or retry the same idempotencyKey); the owner must tap in the Kipurse app with Face ID. Your relaying "yes / I know them" can NOT release the payment',
     fix:'Only the owner\'s tap + Face ID in the Kipurse app releases this payment. You may relay the question and call kipurse_remind_owner to push the card again.'};
@@ -108,7 +108,7 @@ export function createAskFlow(E){const ASK=E.ownerAsks;
     const h=req?askReqHash(req):null,was=h?ASK.reqOf?.(agentId,idem):null;
     if(h&&was&&h!==was)return {decision:'refuse',state:'rejected',reason:'idempotency_key_reused_with_different_request',nothingPaid:true,next_step:'use_a_new_idempotencyKey_for_a_new_request',
       say_to_user:lang==='en'?'Not paid: this idempotency key belongs to another payment request.':'没有付款：这个幂等键属于另一笔付款请求。/ Not paid: this idempotency key belongs to another payment request.'};
-    return askView(a,{lang});};
+    return askView(a,{lang,fees:E.askFees?.(a.approvalId)??null});};
   async function convert(r,{agentId,idem,spec,name,note,purpose,lang,req}){
     if(!ASK||!r||r.state!=='rejected'||!spec)return null;
     /* a stopped AI / a paused wallet / a payee that failed checks is a hard refusal: never turned into an owner ask */
@@ -134,7 +134,7 @@ export function createAskFlow(E){const ASK=E.ownerAsks;
       a=ASK.put({approvalId:pr.id,agentId,idem,spec,payee:c.payee,amount:c.amount,name:nm,note:nt,reqHash});
       if(!a||a.stale)return {...r,decision:'refuse',reason:'ask_failed',nothingPaid:true};}
     try{E.logObs?.('owner_ask',{created:!pr.idempotent,reason:String(r.reason??'').slice(0,40)});}catch{}
-    const v=askView(a,{lang});
+    const v=askView(a,{lang,fees:E.askFees?.(a.approvalId)??null});
     if(dup&&v.state==='awaiting_owner_approval'){/* t1280: the AI relays a duplicate-specific question (the generic one says "new payee / over the auto limit") */
       const amt=fmtUsdc(BigInt(c.amount)),sh=v.payeeShort;const q={zh:`像是重复购买：10 分钟内已经给 ${sh} 付过同样的 ${amt} USDC。这笔还没有付。如果确实要再买一次，请在 Kipurse App 里用 Face ID 点「只付这一次」；不需要就点「拒绝」。`,
         en:`This looks like a duplicate: ${amt} USDC already went to ${sh} in the last 10 minutes. Nothing has been paid for this one. If you really want a second one, tap "Pay just this once" in the Kipurse app with Face ID; otherwise tap "Decline".`};

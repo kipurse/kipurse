@@ -11,7 +11,7 @@ import {randomBytes} from 'node:crypto';import {guardFetch,readCapped} from './s
 const errText=(e,n=160)=>scrubUrls(e?.shortMessage??e?.message??e).slice(0,n);
 // t796 L3: every merchant request goes through the SSRF guard (public https hosts only, no redirects). Injected test fetch skips DNS.
 const mfetch=cfg=>guardFetch(cfg.fetch??globalThis.fetch,{allowLocal:!!cfg.allowHttpMerchantForTests,resolve:cfg.resolveHost??(cfg.fetch?async()=>[{address:'93.184.216.34'}]:undefined)});
-import {getAddress,hashDomain,recoverTypedDataAddress,encodeFunctionData} from 'viem';
+import {getAddress,hashDomain,recoverTypedDataAddress,encodeFunctionData,serializeErc6492Signature} from 'viem';
 import {detect} from '../v4/detector.mjs';import {createSanctions} from './sanctions.mjs';import {normalizePaymentRequest} from './request.mjs';
 import {V4Ledger} from '../v4/ledger.mjs';import {createOwnerAsks} from './owner-ask.mjs';
 import {isRevokedSigner} from '../security/revoked-signers.mjs';
@@ -30,6 +30,11 @@ import {costOf,costParts,incomingCost,missingOk} from './spend-cost.mjs';
 
 const j=x=>JSON.parse(JSON.stringify(x,(k,v)=>typeof v==='bigint'?v.toString():v));
 const b64=o=>Buffer.from(JSON.stringify(o)).toString('base64');
+/** t1677 (Claude #289, decision 361): the vault's ERC-1271 approves a RESERVED digest and ignores the signature bytes, so the 32-byte marker is wrapped
+ *  in an ERC-6492 envelope (factory 0x0, empty calldata, inner = digest, + 0x6492...6492). Length >= 65 bytes passes the CDP schema; verifiers unwrap
+ *  it (or pass it whole) to isValidSignature, which still only accepts a live reservation. No contract change. */
+export function x402VaultSignature(digest){if(typeof digest!=='string'||!/^0x[0-9a-fA-F]{64}$/.test(digest))throw new Error('x402VaultSignature: digest must be bytes32');
+  return serializeErc6492Signature({address:'0x0000000000000000000000000000000000000000',data:'0x',signature:digest});}
 /** x402 payment header for a normalized request (v2 PAYMENT-SIGNATURE / v1 X-PAYMENT). Pure; shared by vault and float paths and the e2e test. */
 export function x402Header(n,signature,auth){return n.standard==='x402-v1'?{name:'X-PAYMENT',value:b64({x402Version:1,scheme:'exact',network:n.raw.network,payload:{signature,authorization:auth}})}:{name:'PAYMENT-SIGNATURE',value:b64({x402Version:2,resource:n.resource??undefined,accepted:n.raw,payload:{signature,authorization:auth}})};}
 const lc=s=>String(s??'').toLowerCase();
@@ -55,7 +60,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
   /* t1181 (decision 84): the engine's network + token; every off-chain limit record is pinned to it */
   const ENGINE_SCOPE=(()=>{try{return makeScope(cfg.chainId,cfg.token);}catch{return null;}})();
   const AU=createApprovalUse(ledger.db);/* t1181: one owner approval = one x402 reservation (server side; contract fix on the branch) */
-  const MD=createMandates({db:ledger.db,wallet:p.account,scope:ENGINE_SCOPE,costParams:()=>costParams(),walletCaps:()=>({single:B('single'),daily:B('daily'),term:B('term')}),nameOf:a=>{try{return nameOf(a);}catch{return null;}},onProposal:v=>{try{cfg.onMandateProposal?.(v);}catch{}},discoverOf:x=>DMK(x)});
+  const MD=createMandates({db:ledger.db,wallet:p.account,scope:ENGINE_SCOPE,costParams:()=>costParams(),walletCaps:()=>({single:B('single'),daily:B('daily'),term:B('term')}),nameOf:a=>{try{return nameOf(a);}catch{return null;}},onProposal:v=>{try{cfg.onMandateProposal?.(v);}catch{}},discoverOf:x=>DMK(x),feesOf:x=>cardFees(x)});
   const ASK=createOwnerAsks({db:ledger.db});
   /* t1654 decision 353: display-only Discover marker on new-payee cards (bundled catalog; active + not hidden only) */
   let BDD=null;const DMK=createDiscoverMarker({recommendedFor:h=>(cfg.bundledDiscover??(BDD??=createBundledDiscover({hideList:()=>cfg.discoverHideList?.()??hideListFromEnv()}))).recommendedFor(h),askGet:id=>ASK.get(id)});/* t1170 decision 82: owner asks (new payee above an AI auto limit) */
@@ -79,7 +84,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
   //          'legacy' = testnet-only executor EOA paying ETH (NOT allowed on mainnet).
   const gasMode=cfg.gasMode??'legacy';if(!GAS_MODES.includes(gasMode))throw Error('unknown gasMode '+gasMode);
   if(gasMode==='legacy'&&cfg.chainId===8453&&!writer&&!cfg.allowLegacyOnMainnet)throw Error('ZERO-RESERVE: the executor-pays (legacy) gas mode is not allowed on Base mainnet; use gasMode userop');
-  const PAY_FNS=new Set(['payDirect','paySigned','paySignedTrusted','prepareAuthorization','fundFloat']);
+  const PAY_FNS=new Set(['payDirect','paySigned','paySignedTrusted','prepareAuthorization','fundFloat','markSettled']);   /* KIP-64 (decision 359, Claude #279): the x402 close userOp is part of the payment: billed back like prepare, never a silent drain of the fee reserve */
   let bundlerQuota=null;try{bundlerQuota=cfg.bundlerQuotaStore??sqliteQuotaStore(ledger.db);}catch{bundlerQuota=null;}/* t1264: free-tier count survives restarts */
   let uow=null;const opWriter=gasMode!=='userop'?null:{async write(fn,args,o){uow??=createUserOpWriter({cfg,pub:c.pub,session:cfg.session??loadOrCreateSessionKey(cfg.sessionKeyFile),
     vault:getAddress(await c.read('vaultAddress',[p.account])),adapter:cfg.adapter,maxGasPerOp:B('maxNetworkFee'),
@@ -134,6 +139,25 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     return quoteNetworkFee({gasUnits:gasUnits??BigInt(GP.defaultGas??260000),gasPriceWei,usdcPerEth,marginBps:GP.marginBps??0,
       closeGas:n.mode==='eip3009'?BigInt(GP.x402CloseGas??60000):0n,l1FeeWei:await l1Fee(data)});
   }
+  /** KIP-64 (decision 359, Claude #279): ESTIMATE of this x402 payment's own network cost = prepare + close vault userOps, measured on a Base mainnet fork
+      (t1672: prepare ~758.8k gas, close ~302.3k gas) priced at the current gas price + ETH/USD, plus the paymaster's USDC premium (default 10%).
+      Display only: what the wallet is actually charged stays the actual paymaster charges (zero reserve, no markup). */
+  let lastNfEst=null;/* t362 (#286(4)): last live estimate, for the owner's approval card (sync view) */
+  async function x402NetworkFeeEstimate(){const pg=BigInt(cfg.userOp?.x402PrepareGas??760000),cg=BigInt(cfg.userOp?.x402CloseGas??305000),pm=BigInt(cfg.userOp?.paymasterPremiumBps??1000);
+    const usdcPerEth=await ethPrice();const gp=GP.gasPriceWei!==undefined?BigInt(GP.gasPriceWei):await c.pub.getGasPrice()+BigInt(cfg.maxPriorityFeeWei??0);
+    const u=g=>{const wei=g*gp;return (wei*usdcPerEth*(10000n+pm)+10n**18n*10000n-1n)/(10n**18n*10000n);};const prepare=u(pg),close=u(cg);
+    const out={prepare:prepare.toString(),close:close.toString(),total:(prepare+close).toString(),estimate:true,gasPriceWei:gp.toString(),basis:'t1672 fork: prepare '+pg+' gas + close '+cg+' gas'};lastNfEst={v:out,at:Date.now()};return out;}
+  /** t362 (decision 362, Claude #286(4)): fees shown on the owner's one-payment approval card BEFORE Face ID. Display only: a separate field, never inside
+      items / digest / signText, never changes what is signed or charged (charged = actual gas, no markup, never subsidized). Same formulas as the
+      payment quote: protocol fee = feeFor(amount, live feePpm); x402 network fee = KIP-64 networkFeeEstimate (prepare + close). Any error -> null. */
+  function cardFees({id,items}={}){try{const i=items?.[0];if(!Array.isArray(items)||items.length!==1||i?.kind!=='one_off')return null;const amt=BigInt(i.single);
+    const ppm=costParams().ppm;if(ppm===null||ppm===undefined)return null;const pf=feeFor(amt,{ppm});let sp=null;try{sp=ASK.get(id)?.spec??null;}catch{}
+    const x402=!!(i.oneOff?.host||(i.hosts?.length&&!i.oneOff?.payee))||sp?.kind==='paidFetch'||!!sp?.args?.url;
+    if(x402&&gasMode==='userop'&&(!lastNfEst||Date.now()-lastNfEst.at>300e3))x402NetworkFeeEstimate().catch(()=>null);
+    const nf=x402&&gasMode==='userop'?lastNfEst?.v??null:null;
+    return {protocolFeeAtomic:pf.toString(),feePpm:BigInt(ppm).toString(),feePercent:Number(ppm)/10000,x402,networkFeeEstimate:nf?{prepare:nf.prepare,close:nf.close,total:nf.total,estimate:true}:null,
+      estimatedTotalAtomic:nf?(amt+pf+BigInt(nf.total)).toString():null,note:'display only; the network fee charged is the actual gas, no markup'};}catch{return null;}}
+  const askFees=id=>{try{const r=ledger.db.prepare('SELECT items_json FROM mandate_proposal WHERE id=?').get(String(id??''));return r?cardFees({id,items:JSON.parse(r.items_json)}):null;}catch{return null;}};
   /** ETH/USD: testnet = fixed config (usdcPerEth); mainnet = live Chainlink feed (gasPricing.oracle: true | {address,maxAgeSec,minUsd,maxUsd}). */
   let lastUsdcPerEth=GP.usdcPerEth!==undefined?BigInt(GP.usdcPerEth):null;let secondCache=null,lastPriceCheck=null;
   async function ethPrice(){
@@ -320,6 +344,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     let nfDetail=null;try{nf=await networkFeeFor(n,gasUnits,cdata);}catch(e){R.push(e.code??'network_fee_unquotable');nfDetail=e.detail??null;}
     const nfx=withRecovery(nf??0n);const networkFee=nfx.total,fees=fe+networkFee,total=amount+fees;
     if(nf!==null&&nf>B('maxNetworkFee'))R.push('gas_spike_retry_later'); // gas above the owner-signed max: never sent, never subsidized
+    const nfEst=gasMode==='userop'&&n.mode==='eip3009'?await x402NetworkFeeEstimate().catch(()=>null):null;   /* KIP-64 */
     if(gas.stopped(agentId))R.push('agent_stopped_failed_tx_today');
     if(txLock.busy(p.account))R.push('tx_in_flight_retry_later');
     const caps=r.reason?[]:capsFor(r,s);const byCap={};let overall=null;
@@ -347,7 +372,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     const needsOwnerApproval=n.mode!=='signed'&&!approved&&uniq.length>0&&uniq.every(isOwnerApprovable);
     return j({...(gasMode==='f2'?{gasMode,warning:F2_WARNING}:{}),canPay:uniq.length===0,reasons:uniq,needsOwnerApproval,tier:r.tier,merchant:directory(n)?.id??(r.merchant??null),
       standard:n.standard,mode:n.mode,payee:n.payee,
-      quote:{amount,fee:fe,networkFee,gasQuote:nf??null,gasRecovery:nfx.recovery,total,feePpm:f.ppm,feePercent:Number(f.ppm)/10000,maxNetworkFee:B('maxNetworkFee'),receipt:buildReceipt({amount,ppm:f.ppm,networkFee,payee:n.payee,merchant:directory(n)?.id??(r.merchant??null)}),
+      quote:{amount,fee:fe,networkFee,gasQuote:nf??null,gasRecovery:nfx.recovery,total,feePpm:f.ppm,feePercent:Number(f.ppm)/10000,maxNetworkFee:B('maxNetworkFee'),receipt:buildReceipt({amount,ppm:f.ppm,networkFee,payee:n.payee,merchant:directory(n)?.id??(r.merchant??null)}),...(nfEst?{networkFeeEstimate:nfEst}:{}),
         note:'payer pays amount + 0.1% protocol fee + network fee (= actual gas cost, no markup, never subsidized); merchant pays 0 and receives amount. Per-payment caps count the amount; daily/term caps count the total.'},
       fee:{protocolAtomic:fe,networkAtomic:networkFee},amount,totalCostAtomic:total,maxPayable:{overall:overall??0n,byCap},
       gas:{units:gasUnits,unquotableDetail:nfDetail,priceCheck:lastPriceCheck,paidBy:'payer (reimbursed in USDC in the same tx)',x402CloseShareIncluded:n.mode==='eip3009',outstandingFailedGas:gas.outstanding(p.account),failuresToday:gas.failuresToday(agentId),maxFailuresPerDay:MAX_FAILURES_PER_AGENT_PER_DAY},
@@ -488,8 +513,8 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
       // The vault's ERC-1271 approves exactly this digest; the signature bytes are opaque (32-byte digest, never 65 bytes / ERC-6492).
       const auth={from:vault,to:n.payee,value:n.amount.toString(),validAfter:a.validAfter.toString(),validBefore:a.validBefore.toString(),nonce};
       const tx=await write(call.functionName,call.args,{label:'prepareAuthorization:'+key,confirmations:cfg.prepareConfirmations??3,beforeSend:h=>{if(oaKey)AU.consume(oaKey,{purchaseKey:id.purchaseKey,txHash:h});ledger.update(key,agentId,{state:'submitted',tx_hash:h,result:pend({x402:{vault,digest,auth}})});}});
-      settleGas(nfx,tx.hash);
-      const header=x402Header(n,digest,auth);
+      settleGas(nfx,tx.hash);try{gas.tagCharge(tx.hash,key,'prepare');}catch{}/* KIP-64 */
+      const header=x402Header(n,x402VaultSignature(digest),auth);/* t1677 (Claude #289): ERC-6492 envelope, CDP needs >= 65 bytes */
       ledger.update(key,agentId,{state:'prepared',result:{prepareTx:tx.hash,vault,digest,auth,fee:feeFor(n.amount,await fee()).toString(),networkFee:networkFee.toString()}});
       return {state:'prepared',purchaseKey:key,txHash:tx.hash,vault,digest,auth,paymentHeader:header,fee:feeFor(n.amount,await fee()).toString(),networkFee:networkFee.toString(),gasRecovery:nfx.recovery.toString()};
     }catch(e){
@@ -1188,7 +1213,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     // t1252 (decision 121, V5.5): markSettledInline = the VAULT closes it with its own USDC-gas UserOp (Circle uses the allowance the cap-sized prepare permit left)
     /* t1610 F2 (decision 334): EVERY suite closes its settled x402 reservation right away (the adapter refuses payDirect while a settled reservation is still
        counted in the vault's reserve). Off only with markSettledInline:false, or when an explicit V5.5 keeper (afterX402Settled) does it instead. */
-    if(second.ok&&(cfg.markSettledInline===true||(cfg.markSettledInline!==false&&typeof cfg.afterX402Settled!=='function')))pendingClose.push(markSettledOne(r.digest,r.auth).then(x=>{try{cfg.obs?.log?.('x402_mark_settled',{state:x?.state});}catch{}return x;}).catch(e=>{try{cfg.obs?.log?.('x402_mark_settled',{state:'error',error:String(e?.shortMessage??e?.message??e).slice(0,120)});}catch{}}));
+    if(second.ok&&(cfg.markSettledInline===true||(cfg.markSettledInline!==false&&typeof cfg.afterX402Settled!=='function')))pendingClose.push(markSettledOne(r.digest,r.auth).then(x=>{try{cfg.obs?.log?.('x402_mark_settled',{state:x?.state});}catch{}try{if(x?.txHash)gas.tagCharge(x.txHash,r.purchaseKey,'close');}catch{}/* KIP-64 */return x;}).catch(e=>{try{cfg.obs?.log?.('x402_mark_settled',{state:'error',error:String(e?.shortMessage??e?.message??e).slice(0,120)});}catch{}}));
     // t1250 V5.5 (R2-02; cfg.afterX402Settled is set only when KIPURSE_V55=1): markSettled right away from an ORDINARY account, because the vault's
     // gas permits stay refused until the settled reservation leaves its cached reserve. Never blocks or changes this answer.
     if(second.ok&&typeof cfg.afterX402Settled==='function')pendingClose.push(Promise.resolve().then(()=>cfg.afterX402Settled({digest:r.digest,auth:r.auth,vault:r.vault})).catch(()=>{}));
@@ -1274,7 +1299,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
       }catch(e){out.push({key:row.purchase_key,digest,state:'error',error:errText(e)});}
     }
     for(let i=0;i<toMark.length;i+=maxBatch){const part=toMark.slice(i,i+maxBatch);
-      try{const tx=await write('markSettled',[part.map(x=>x.digest)],{label:'markSettled:batch:'+part.length});
+      try{const tx=await write('markSettled',[part.map(x=>x.digest)],{label:'markSettled:batch:'+part.length});try{gas.tagCharge(tx.hash,part.length===1?part[0].key:'batch:'+tx.hash,'close');}catch{}/* KIP-64 (Claude #280): a batched close is never an unattributed charge */
         for(const x of part){noteClosed(x.digest);ledger.db.prepare(`UPDATE purchases SET state='paid',settle_tx=COALESCE(settle_tx,?) WHERE purchase_key=?`).run('markSettled '+tx.hash,x.key);out.push({key:x.key,digest:x.digest,state:'marked',txHash:tx.hash,batch:part.length});}}
       catch(e){for(const x of part)out.push({key:x.key,digest:x.digest,state:'error',error:errText(e)});}}
     return j(out);
@@ -1409,7 +1434,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
       registry:lc(P.registry)===lc(ZERO)?null:P.registry,protocolFee:{ppm:f.ppm,percent:Number(f.ppm)/10000,cap:'none',minimum:'none',paidBy:'payer (merchant pays 0)',recipient:f.recipient,controller:f.controller??null,ownerAccepted:{maxFeePpm:P.maxFeePpm}},
       networkFee:{rule:'actual gas cost of each payment, in USDC, no markup; never subsidized',ownerMaxPerPayment:P.maxNetworkFee,marginBps:GP.marginBps??0,
         ethUsd:GP.usdcPerEth!==undefined?'fixed (testnet config)':GP.oracle?'live Chainlink ETH/USD':'unset',priceCheck:lastPriceCheck,outstandingFailedGas:gas.outstanding(p.account)},
-      vault:{address:vault,balance:vb,reserved:vr},gatewayTestLimit:cfg.maxPaymentAtomic??null,validFrom:p.start,validUntil:p.end,expiry:expiryReminders(p,{now:s.cnow})});
+      vault:{address:vault,balance:vb,reserved:vr,batchCloseGas:(()=>{try{return gas.batchCloses(p.account);}catch{return [];}})()},gatewayTestLimit:cfg.maxPaymentAtomic??null,validFrom:p.start,validUntil:p.end,expiry:expiryReminders(p,{now:s.cnow})});
   }
   async function limits({agentId=agentDefault}={}){
     const st=await status();const s=await chainState(null,null,null);const f=await fee();const sub=(a,b)=>a>b?a-b:0n;
@@ -1427,7 +1452,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
     if(!/^[A-Za-z0-9._:-]{1,128}$/.test(String(intentId))||!/^[A-Za-z0-9._:/-]{1,256}$/.test(String(lineKey)))return {won:false,error:'bad_intent_or_line_key'};
     return ledger.claimLine(intentId,lineKey,agentId,{ttlMs:Math.min(Math.max(10,ttlSec),86400)*1000,note});};
   /* t1281: fee + networkFee per row (atomic strings), the same formula as every limit sum (spend-cost.mjs); the app adds them the same way */
-  const listPurchases=(q={})=>{const cp=costParams();return ledger.listFiltered(q).map(r=>{const c=costParts(r,cp);return {purchaseKey:r.purchase_key,state:r.state,standard:r.standard,payee:r.payee,amount:r.amount,fee:c.fee.toString(),networkFee:c.networkFee.toString(),ref:r.ref,agent:r.origin_agent??r.claimed_by,merchant:r.merchant_id,label:r.label??null,tier:r.tier,txHash:r.tx_hash,createdAt:r.created_at,order:orderFor(r.purchase_key)};});};
+  const listPurchases=(q={})=>{const cp=costParams();return ledger.listFiltered(q).map(r=>{const c=costParts(r,cp);return {purchaseKey:r.purchase_key,state:r.state,standard:r.standard,payee:r.payee,amount:r.amount,fee:c.fee.toString(),networkFee:c.networkFee.toString(),ref:r.ref,agent:r.origin_agent??r.claimed_by,merchant:r.merchant_id,label:r.label??null,tier:r.tier,txHash:r.tx_hash,createdAt:r.created_at,order:orderFor(r.purchase_key),...(()=>{try{const g=gas.chargesFor(r.purchase_key);return g.length?{gasCharges:g,gasChargedTotal:g.reduce((a,x)=>a+BigInt(x.charged),0n).toString()}:{};}catch{return {};}})()};});};   /* KIP-64: the two record lines (prepare, close) = what the vault actually paid */
   const idle=async()=>{await Promise.all(pendingClose);await c.idle?.();};
   const requestRefund=({purchaseKey,reason='other',note=''}={},agentId)=>{if(!cfg.disputes)throw Error('disputes are not enabled on this gateway');
     const pr=listPurchases({limit:100000}).find(x=>x.purchaseKey===purchaseKey||x.txHash===purchaseKey);if(!pr)return {state:'rejected',reason:'unknown_purchase',detail:'no payment with that purchase key; see kipurse_list_purchases'};
@@ -1461,7 +1486,7 @@ export function createEngineV5(cfg,{ledgerFile,agentDefault='agent',writer,clien
   if(cfg.reconcileOnStart!==false){const t=setTimeout(()=>{reconcileSubmitted().then(()=>reconcileOwnerAsks()).catch(()=>{});},Number(cfg.reconcileOnStartMs??1000));t.unref?.();}
   /** t1264: does this payee route as owner-trusted right now (stored trust on chain, or a live inline KPTR trust)? For the owner-ask trust reconcile. */
   const payeeTrustState=async payee=>{const r=await route({mode:'direct',payee:getAddress(lc(payee))},await chainNow());return {trusted:r.tier==='trusted'&&!r.reason,inline:!!r.inline,merchant:r.merchant??null,tier:r.tier};};
-  return {version:5,reconcileSubmitted,openReservations,purchaseForAI,payeeTrustState,reconcileOwnerAsks,reconcileOwnerAsk,purchaseState:settledView,withWalletTx,layeredTrust,sanctions:SC,mandates:MD,ownerAsks:ASK,repushProposal:v=>{try{cfg.onMandateProposal?.(v);}catch{}},ownerAskClass,ownerAskApproval,payApprovedByOwner,logObs:(k,v)=>{try{cfg.obs?.log?.(k,v);}catch{}},merchantStatus,setOrderExtra,isPaused:()=>isPaused(),ledgerPath:ledgerFile,orderFor,orderForTx,listHolds,cancelHold,releaseHold,spendingSummary,agentSafetyPause,addressBook,resolvePayeeName,nameOf,setPayeeName:(a,n)=>setName(a,n,'owner',true),pendingHoldsDue:()=>{try{return ledger.db.prepare(`SELECT count(*) AS n FROM payment_hold WHERE state='pending'`).get().n;}catch{return 0;}},guardrails:()=>({trialSingle:GUARD.trialSingle.toString(),trialDaily:GUARD.trialDaily.toString(),evidenceThreshold:GUARD.evidenceThreshold.toString(),trialUsed24h:trialSpent24h().toString()}),verifyPayee,requestTrustFromOwner,trustRequestStatus,requestRefund,disputes,cardCreate,cards,cardSimulate,idle,status,limits,parse,preflight,pay,payAny,payMerchantOrder,setup,setLimits,proposeTrust,trustList,depositInfo:depositInfoFn,deposits:depositsList,requestWithdrawal,executeWithdrawal,discoverMerchant:discover,parseAny,paidFetch,payNormalized,settleRoutine,markSettledOne,reclaimExpired:settleRoutine,
+  return {version:5,reconcileSubmitted,openReservations,purchaseForAI,payeeTrustState,reconcileOwnerAsks,reconcileOwnerAsk,purchaseState:settledView,withWalletTx,layeredTrust,sanctions:SC,mandates:MD,ownerAsks:ASK,askFees,cardFees,repushProposal:v=>{try{cfg.onMandateProposal?.(v);}catch{}},ownerAskClass,ownerAskApproval,payApprovedByOwner,logObs:(k,v)=>{try{cfg.obs?.log?.(k,v);}catch{}},merchantStatus,setOrderExtra,isPaused:()=>isPaused(),ledgerPath:ledgerFile,orderFor,orderForTx,listHolds,cancelHold,releaseHold,spendingSummary,agentSafetyPause,addressBook,resolvePayeeName,nameOf,setPayeeName:(a,n)=>setName(a,n,'owner',true),pendingHoldsDue:()=>{try{return ledger.db.prepare(`SELECT count(*) AS n FROM payment_hold WHERE state='pending'`).get().n;}catch{return 0;}},guardrails:()=>({trialSingle:GUARD.trialSingle.toString(),trialDaily:GUARD.trialDaily.toString(),evidenceThreshold:GUARD.evidenceThreshold.toString(),trialUsed24h:trialSpent24h().toString()}),verifyPayee,requestTrustFromOwner,trustRequestStatus,requestRefund,disputes,cardCreate,cards,cardSimulate,idle,status,limits,parse,preflight,pay,payAny,payMerchantOrder,setup,setLimits,proposeTrust,trustList,depositInfo:depositInfoFn,deposits:depositsList,requestWithdrawal,executeWithdrawal,discoverMerchant:discover,parseAny,paidFetch,payNormalized,settleRoutine,markSettledOne,reclaimExpired:settleRoutine,
     exportCsv:(o={})=>toCsv(ledger.db,{tz:cfg.timeZone??'America/Chicago',...o,chainId:cfg.chainId,token:cfg.token}),
     receipt:(key,o={})=>taxReceipt(ledger.db,key,{tz:cfg.timeZone??'America/Chicago',...o,chainId:cfg.chainId,token:cfg.token,payer:p.account}),
     annualSummary:(year,o={})=>annualSummary(ledger.db,year??new Date().getFullYear(),{tz:cfg.timeZone??'America/Chicago',...o,chainId:cfg.chainId,token:cfg.token}),

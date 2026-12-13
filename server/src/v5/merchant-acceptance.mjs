@@ -5,7 +5,7 @@
 import {createHash} from 'node:crypto';import fs from 'node:fs';
 import {validateBundled,BundledError,parseQuote,unpaidRequest,KW_RE} from './discover-bundled.mjs';
 export const PIPELINE_VERSION='kipurse.merchant-acceptance.v1';
-export const PROMOTE_MIN_ATOMIC=10000n;          // 0.01 USDC (6 decimals): below this the ~0.005-0.006 USDC network fee dominates -> "hand to AI" only, never promoted
+export const PROMOTE_MIN_ATOMIC=10000n;          // 0.01 USDC (6 decimals): below this the ~0.005-0.01 USDC network fee (prepare + close, KIP-64) dominates -> "hand to AI" only, never promoted
 export const HEALTH_HIDE_AFTER_MS=24*3600*1000;  // 24 h of consecutive failures -> hide suggestion
 export const MIN_LEGAL_TEXT=400;
 // AI-can-do-it-for-free blacklist (decision 350): such services are never listed.

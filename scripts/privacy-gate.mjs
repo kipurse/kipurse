@@ -90,6 +90,7 @@ const BASELINE_TIPS=[
 ];
 // file + exact git blob (content hash) + line. Only 'personal-path' findings in history blobs can be exempted, and only when that
 // blob is not introduced by any NEW commit. Never applies to the working tree or to denylist / address findings.
+const PUBLISHED_COMMITTER_EXEMPT_COMMIT='51ce333f3cc9d46ce9c46099dfc268d7c657eed6';
 const OLD_HISTORY_PATH_EXEMPTIONS=[
   {file:'ios/App/Sources/DesignSystem.swift',                 blob:'7cd13a2d35390b291e21c0e41ff0dbfb31cf8366', line:5},
   {file:'ios/App/Sources/DesignSystem.swift',                 blob:'ff30f229723305cc7c44735820a7826780b3ab62', line:5},
@@ -150,6 +151,13 @@ if(isRepo){
       if(isBin(name,body))continue;
       scanText(`history:${name}@${parts[0].slice(0,7)}`,body.toString('utf8'),name,{type,id:parts[0],path:name});
     }
+    // t1677s8579 (owner chose plan a): commit 51ce333 is already public; its COMMITTER line (commit metadata line 4 only) carries an operator
+    // user/machine name. History is never rewritten, so only that one metadata line of that one commit is exempt; its blobs/trees, its author
+    // line, and every other commit stay fully scanned, and new commits are additionally refused by the pre-push author/committer check.
+    for(let i=findings.length-1;i>=0;i--){const f=findings[i];
+      if(!f.obj||f.obj.type!=='commit'||f.obj.id!==PUBLISHED_COMMITTER_EXEMPT_COMMIT||f.line!==4)continue;
+      if(f.kind!=='user-or-machine-name'&&f.kind!=='denylist')continue;
+      exempted.push(f);findings.splice(i,1);}
     for(let i=findings.length-1;i>=0;i--){const f=findings[i];
       if(f.kind!=='personal-path'||!f.obj||f.obj.type!=='blob')continue;
       if(!OLD_HISTORY_PATH_EXEMPTIONS.some(e=>e.blob===f.obj.id&&e.line===f.line&&e.file===f.obj.path))continue;

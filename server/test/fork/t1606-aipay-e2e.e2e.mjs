@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {checkX402ExactEvmPayload} from '../../src/v5/x402-schema.mjs';/* t1677 */
 // FORK-ONLY t1606 (decision 332): automated AI-payment E2E. Setup (gateway on a Base mainnet fork, new user opening, phone P-256 key) reused from t1150.
 // An AI client does full OAuth (DCR + PKCE) and calls kipurse_buy / kipurse_paid_fetch; a simulated phone key approves / rejects; a local x402 API is settled on the fork.
 // Checks on-chain USDC deltas, duplicates, limits, unknown payees, forged / expired approvals, disabled AI, malformed 402. Writes JSON to $REPORT. Never broadcasts.
@@ -243,6 +244,7 @@ test('t1606 automated AI-payment E2E (OAuth+PKCE AI, phone key, merchant + x402)
     if(!h){if(u.pathname==='/bad'){s.writeHead(402,{'PAYMENT-REQUIRED':'%%not-base64-json%%'});return s.end('{}');}
       s.writeHead(402,{'content-type':'application/json','PAYMENT-REQUIRED':Buffer.from(JSON.stringify({x402Version:2,resource:{url:'http://127.0.0.1'+q.url},accepts:[{scheme:'exact',network:'eip155:8453',amount:price,asset:USDC,payTo,maxTimeoutSeconds:120,extra:{name:'USD Coin',version:'2'}}]})).toString('base64')});return s.end('{}');}
     try{const pl=JSON.parse(Buffer.from(String(h),'base64').toString());const a=pl.payload?.authorization??pl.authorization;const sig=pl.payload?.signature??'0x';
+      /* t1677 (Claude #285(3)): STRICT x402 exact/EVM schema like CDP (signature >= 65 bytes etc.) before any chain call */{const sc=checkX402ExactEvmPayload(pl);if(sc){(XS.schemaRejects??=[]).push(sc);s.writeHead(402,{'content-type':'application/json'});return s.end(JSON.stringify({error:'invalid_payload_schema',...sc}));}}
       const hash=await tc.sendUnsignedTransaction({from:FAC,to:USDC,data:encodeFunctionData({abi:TWA,functionName:'transferWithAuthorization',args:[getAddress(a.from),getAddress(a.to),BigInt(a.value),BigInt(a.validAfter),BigInt(a.validBefore),a.nonce,sig]}),gas:600000n});
       const rc=await pub.waitForTransactionReceipt({hash});XS.settled.push({path:u.pathname,status:rc.status,value:a.value,from:a.from,to:a.to,tx:hash});
       if(rc.status!=='success'){s.writeHead(402,{'content-type':'application/json'});return s.end('{"error":"settle_failed"}');}

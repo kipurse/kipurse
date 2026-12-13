@@ -312,3 +312,4 @@
 0x00000000000000000000000000000000000005d1  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen only in OLD public history (server/test/fork/escrow-sepolia.e2e.mjs, removed file)
 0x1111000000000000000000000000000000000001  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen only in OLD public history (server/test/t864-onramp-send.test.mjs)
 0x12aC413cb96b5F40983869eBA957a0228e6f6773  # THIRD-PARTY merchant payee (not an owner address; decision log 278 item 5), listed explicitly per t1568u; seen only in OLD public history (ios/Tests/KipurseCoreTests/T1214V54Tests.swift, earlier blob)
+0x00110000000000000000000000000000000000bb  # synthetic example (obviously made-up test value), listed explicitly per t1568u; seen in server/test/kip64-close-gas.test.mjs

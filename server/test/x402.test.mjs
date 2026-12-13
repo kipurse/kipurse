@@ -1,7 +1,7 @@
 // t595 item 1: x402 (HTTP 402, exact / EIP-3009 on Base USDC) through the SAME pay entry and rules.
-import test from 'node:test';import assert from 'node:assert/strict';import {getAddress} from 'viem';import {mkdtempSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
+import test from 'node:test';import assert from 'node:assert/strict';import {getAddress,parseErc6492Signature} from 'viem';import {mkdtempSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
 import {engineFor,USDC} from './helpers/v5-fixture.mjs';import {BEGINNER_DEFAULTS} from '../src/v5/mandates.mjs';import {createBuy} from '../src/v5/buy.mjs';
-import {detect} from '../src/v4/detector.mjs';import {x402Header} from '../src/v5/engine.mjs';
+import {detect} from '../src/v4/detector.mjs';import {x402Header,x402VaultSignature} from '../src/v5/engine.mjs';
 const PAY=getAddress('0x00110000000000000000000000000000000000aa');const SCAM=getAddress('0x101ce0cedd142f199c9ef61739ae59b6611a0fc0');
 const req=(amount,payTo,o={})=>({scheme:'exact',network:'eip155:84532',amount:String(amount),asset:USDC,payTo,maxTimeoutSeconds:60,extra:{name:'USDC',version:'2',...o}});
 const v2=accepts=>({status:402,headers:{'PAYMENT-REQUIRED':Buffer.from(JSON.stringify({x402Version:2,resource:{url:'https://m.example/x'},accepts})).toString('base64')}});
@@ -28,7 +28,7 @@ test('pay entry: new x402 payee = ONE Face ID, then paid with 0.1% fee + actual 
   ok();const r=await buy.buy({item:'api call',merchant:'M',url:'https://m.example/1',idempotencyKey:'idem-x4-0001'},'g');
   assert.equal(r.state,'paid',JSON.stringify(r));assert.equal(r.route,'x402');assert.equal(r.fee,'2000','0.1% of 2 USDC');assert.equal(r.gasRecovery,'0','no markup');
   assert.equal(BigInt(r.total),2_000_000n+2000n+BigInt(r.networkFee));assert.equal(seen.length,1);assert.equal(seen[0][0],'PAYMENT-SIGNATURE');
-  const p=JSON.parse(Buffer.from(seen[0][1],'base64').toString());assert.equal(p.payload.signature,r.digest);assert.equal(p.payload.authorization.from,r.auth.from);assert.equal(p.payload.authorization.value,'2000000');
+  const p=JSON.parse(Buffer.from(seen[0][1],'base64').toString());/* t1677: ERC-6492 envelope around the reserved digest (CDP needs >= 65 bytes) */assert.equal(parseErc6492Signature(p.payload.signature).signature,r.digest);assert.equal(p.payload.signature,x402VaultSignature(r.digest));assert.equal(p.payload.authorization.from,r.auth.from);assert.equal(p.payload.authorization.value,'2000000');
   assert.equal(r.settlement?.transaction,'0x'+'ab'.repeat(32),'PAYMENT-RESPONSE parsed');assert.doesNotMatch(r.say_to_user,/额度内/);});
 test('pay entry: over the ONE limit asks (nothing paid); payTo swap asks; scam payTo refused; nothing signed in any case',async()=>{
   const s={amount:2_000_000,payTo:PAY};const {buy,ok,seen}=mk(s);

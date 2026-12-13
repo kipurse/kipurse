@@ -22,17 +22,26 @@ export class GasBook{
     CREATE TABLE IF NOT EXISTS tx_failures(agent_id TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, last_tx TEXT, PRIMARY KEY(agent_id,day));
     CREATE TABLE IF NOT EXISTS op_charges(id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, user_op_hash TEXT, tx_hash TEXT, success INTEGER,
       charged INTEGER NOT NULL, topped INTEGER NOT NULL DEFAULT 0, topped_tx TEXT, at INTEGER NOT NULL);`);
-    // kind: 'pay' = a payment's own userOp; 'owner' = owner/maintenance actions (trust relays, settle, pause...). Owner-action gas is paid
+    // kind: 'pay' = a payment's own userOps (prepare AND, since KIP-64, the x402 close / markSettled); 'owner' = owner/maintenance actions (trust relays, pause...). Owner-action gas is paid
     // from the owner's own vault buffer and is NOT billed to the next agent payment unless the buffer runs low (then shown as its own line).
-    if(!this.db.prepare(`SELECT 1 FROM pragma_table_info('op_charges') WHERE name='kind'`).get())this.db.exec(`ALTER TABLE op_charges ADD COLUMN kind TEXT NOT NULL DEFAULT 'pay'`);}
+    if(!this.db.prepare(`SELECT 1 FROM pragma_table_info('op_charges') WHERE name='kind'`).get())this.db.exec(`ALTER TABLE op_charges ADD COLUMN kind TEXT NOT NULL DEFAULT 'pay'`);
+    /* KIP-64 (decision 359): which payment (purchase key) and which step ('prepare' | 'close') a userOp charge belongs to, for the two record lines */
+    if(!this.db.prepare(`SELECT 1 FROM pragma_table_info('op_charges') WHERE name='ref'`).get())this.db.exec(`ALTER TABLE op_charges ADD COLUMN ref TEXT; ALTER TABLE op_charges ADD COLUMN role TEXT`);}
   /** ZERO-RESERVE: the actual USDC the paymaster took from the owner's vault for one userOp (success or not). */
   recordCharge({account,userOpHash,txHash,charged,success=true,kind='pay',now=Date.now()}){if(BigInt(charged)<=0n)return;
+    if(userOpHash&&this.db.prepare(`SELECT 1 FROM op_charges WHERE lower(user_op_hash)=lower(?)`).get(String(userOpHash)))return;   /* KIP-64 (Claude #280): one userOp is charged once, even if a close is retried or re-reported */
     this.db.prepare(`INSERT INTO op_charges(account,user_op_hash,tx_hash,success,charged,at,kind) VALUES(?,?,?,?,?,?,?)`).run(account.toLowerCase(),userOpHash??null,txHash??null,success?1:0,Number(charged),now,kind==='owner'?'owner':'pay');}
   /** Charges not yet topped up: the next op pulls exactly this (capped by maxGasPerOp) from the owner's permission into the vault. */
   pendingTopUp(account,kind){return BigInt(this.db.prepare(`SELECT COALESCE(SUM(charged-topped),0) AS o FROM op_charges WHERE account=? AND topped<charged${kind?' AND kind=?':''}`).get(...[account.toLowerCase(),...(kind?[kind]:[])]).o);}
   markToppedUp(account,amount,txHash){let left=BigInt(amount);for(const r of this.db.prepare(`SELECT id,charged,topped FROM op_charges WHERE account=? AND topped<charged ORDER BY CASE kind WHEN 'pay' THEN 0 ELSE 1 END,id`).all(account.toLowerCase())){
     if(left===0n)break;const open=BigInt(r.charged)-BigInt(r.topped);const take=open<left?open:left;this.db.prepare(`UPDATE op_charges SET topped=topped+?,topped_tx=? WHERE id=?`).run(Number(take),txHash??null,r.id);left-=take;}
     return BigInt(amount)-left;}
+  /** KIP-64: tag the charge(s) recorded for one bundle tx with the payment they belong to (display only; never changes amounts). */
+  tagCharge(txHash,ref,role){if(!txHash||!ref)return 0;return this.db.prepare(`UPDATE op_charges SET ref=?,role=? WHERE lower(tx_hash)=lower(?) AND ref IS NULL`).run(String(ref),role==='close'?'close':'prepare',String(txHash)).changes;}
+  /** KIP-64: the actual vault userOp charges of one payment: [{role,txHash,charged}] (atomic USDC strings), prepare first. */
+  chargesFor(ref){return this.db.prepare(`SELECT role,tx_hash,charged FROM op_charges WHERE ref=? ORDER BY CASE role WHEN 'prepare' THEN 0 ELSE 1 END,id`).all(String(ref)).map(r=>({role:r.role,txHash:r.tx_hash,charged:String(r.charged)}));}
+  /** KIP-64 (Claude #282): network fee of batched closes (one markSettled for several payments): shown as its own line, never split per payment. */
+  batchCloses(account){return this.db.prepare(`SELECT tx_hash,charged,at FROM op_charges WHERE account=? AND ref LIKE 'batch:%' ORDER BY id DESC LIMIT 50`).all(account.toLowerCase()).map(r=>({txHash:r.tx_hash,charged:String(r.charged),at:r.at}));}
   charges(account){return this.db.prepare(`SELECT * FROM op_charges WHERE account=? ORDER BY id`).all(account.toLowerCase());}
   /** A tx that reverted on chain: record its real gas cost (USDC atomic, rounded up) as debt and count the agent failure. */
   recordFailure({account,agentId,txHash,gasUsed,gasPrice,usdcPerEth,reason='reverted_on_chain',now=Date.now()}){
