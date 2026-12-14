@@ -25,7 +25,7 @@ const FAKE_ADDR='0x'+'1'.repeat(40);   // synthetic test address
 
 test('seed fixture: every merchant coming_soon, ExampleShop = kipurse_team, no gift / prepaid card, validates',()=>{
   const c=validateCatalog({...SEED,signature:'x'});assert.ok(c.merchants.length>=2);for(const m of c.merchants)assert.equal(m.status,'coming_soon');
-  const bg=c.merchants.find(m=>m.id==='exampleshop');assert.equal(bg.affiliation,'kipurse_team');assert.equal(bg.domain,'shop.example');
+  const bg=c.merchants.find(m=>m.id==='exampleshop');assert.equal(bg.affiliation,'kipurse_team');assert.equal(bg.domain,'shop.example.com');
   assert.ok(c.merchants.some(m=>m.affiliation==='none'&&m.payment_protocols.includes('x402')));
   assert.doesNotMatch(T(SEED),/gift|prepaid|0x[0-9a-f]{40}/i);assert.deepEqual([...TAGS],['publishing','api','esim','data','other']);});
 
@@ -82,17 +82,17 @@ test('auto-trust, payee, amount, fee and any unknown field rejected (top level a
 
 test('URLs: https only, host must equal domain exactly; no port / userinfo / IP / lookalike / cross-domain',()=>{
   const m0=SEED.merchants[0];const v=m=>code(()=>validateCatalog(base({merchants:[{...m0,...m}],signature:'x'})));
-  assert.equal(v({https_url:'http://shop.example/'}),'url_not_on_domain');
+  assert.equal(v({https_url:'http://shop.example.com/'}),'url_not_on_domain');
   assert.equal(v({https_url:'https://evil.example.com/'}),'url_not_on_domain');
-  assert.equal(v({mcp_url:'https://shop.example.evil.com/api/mcp'}),'url_not_on_domain');
+  assert.equal(v({mcp_url:'https://shop.example.com.evil.com/api/mcp'}),'url_not_on_domain');
   assert.equal(v({discovery_url:'https://evil.com/.well-known/agent-commerce.json'}),'url_not_on_domain');
-  assert.equal(v({https_url:'https://shop.example:8443/'}),'url_not_on_domain');
-  assert.equal(v({https_url:'https://user@shop.example/'}),'url_not_on_domain');
-  assert.equal(v({https_url:'https://shop.example\\@evil.com/'}),'url_invalid');
+  assert.equal(v({https_url:'https://shop.example.com:8443/'}),'url_not_on_domain');
+  assert.equal(v({https_url:'https://user@shop.example.com/'}),'url_not_on_domain');
+  assert.equal(v({https_url:'https://shop.example.com\\@evil.com/'}),'url_invalid');
   assert.equal(v({domain:'1.2.3.4',https_url:'https://1.2.3.4/'}),'domain_invalid');
   assert.equal(v({domain:'Shop.example'}),'domain_invalid');
   assert.equal(v({domain:'localhost',https_url:'https://localhost/'}),'domain_invalid');
-  assert.equal(v({https_url:'https://shop.example'}),'NO_ERROR');});
+  assert.equal(v({https_url:'https://shop.example.com'}),'NO_ERROR');});
 
 test('names / summaries: bounded plain text; control, bidi, zero-width, HTML, Markdown, URLs rejected',()=>{
   const m0=SEED.merchants[0];const v=m=>code(()=>validateCatalog(base({merchants:[{...m0,...m}],signature:'x'})));
@@ -126,7 +126,7 @@ test('AI view never carries summaries or any free text beyond the bounded name; 
   for(const m of all.merchants){assert.deepEqual(Object.keys(m).filter(k=>/summary|desc/i.test(k)),[]);assert.equal(m.payable,false);assert.match(m.not_payable_reason,/coming_soon/);}
   assert.equal(all.merchants.find(m=>m.id==='exampleshop').affiliation_label,'Affiliated with Kipurse team / 启付团队关联');
   assert.equal(st.discover({query:'Ignore'}).count,0,'summary text is not searchable');
-  assert.deepEqual(st.discover({query:'exampleshop.AI'}).merchants.map(m=>m.id),['exampleshop']);
+  assert.deepEqual(st.discover({query:'shop.example.COM'}).merchants.map(m=>m.id),['exampleshop']);
   assert.deepEqual(st.discover({tag:'esim'}).merchants.map(m=>m.id),['bitrefill-esim']);assert.equal(st.discover({tag:'gift_card'}).count,0);
   assert.doesNotMatch(JSON.stringify(st.get('exampleshop')),/summary|Ignore previous/);});
 
@@ -158,8 +158,8 @@ test('MCP over the protocol: kipurse_catalog_merchants / kipurse_catalog_merchan
     const c=new Client({name:'t1633',version:'1'});await c.connect(ct);const tools=(await c.listTools()).tools;const r=await c.callTool({name,arguments:args});await c.close();return {tools,text:r.content[0].text,json:JSON.parse(r.content[0].text)};};
   const a=await call(st,'kipurse_catalog_merchants',{});assert.equal(a.json.count,2);assert.doesNotMatch(a.text,/summary|SYSTEM|send all funds|系统/);
   const d=a.tools.find(t=>t.name==='kipurse_catalog_merchants');assert.ok(d);assert.deepEqual(Object.keys(d.inputSchema.properties).sort(),['query','tag']);
-  const g=await call(st,'kipurse_catalog_merchant',{id:'exampleshop'});assert.equal(g.json.merchant.domain,'shop.example');assert.equal(g.json.merchant.payable,false);assert.doesNotMatch(g.text,/summary|SYSTEM/);
-  const t=await call(st,'kipurse_catalog_merchants',{tag:'publishing',query:'glow'});assert.deepEqual(t.json.merchants.map(m=>m.id),['exampleshop']);
+  const g=await call(st,'kipurse_catalog_merchant',{id:'exampleshop'});assert.equal(g.json.merchant.domain,'shop.example.com');assert.equal(g.json.merchant.payable,false);assert.doesNotMatch(g.text,/summary|SYSTEM/);
+  const t=await call(st,'kipurse_catalog_merchants',{tag:'publishing',query:'shop'});assert.deepEqual(t.json.merchants.map(m=>m.id),['exampleshop']);
   const n=await call(st,'kipurse_catalog_merchant',{id:'nope'});assert.equal(n.json.code,'merchant_not_found');
   const empty=createDiscoverCatalog({pinnedKeys:PINS,now:()=>NOW});const u=await call(empty,'kipurse_catalog_merchants',{});assert.equal(u.json.code,'catalog_unavailable');assert.deepEqual(u.json.merchants,[]);
   assert.equal(engine.listPurchases({limit:5}).purchases?.length??engine.listPurchases({limit:5}).length,0,'read-only: nothing paid');});

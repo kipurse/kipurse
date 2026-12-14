@@ -21,7 +21,8 @@ test('KIP-64 engine: markSettled is a payment userOp; prepare + close are tagged
   assert.match(s,/gas\.tagCharge\(tx\.hash,key,'prepare'\)/);assert.match(s,/gas\.tagCharge\(x\.txHash,r\.purchaseKey,'close'\)/);
   assert.match(s,/networkFeeEstimate:nfEst/);assert.match(s,/gasCharges:g,gasChargedTotal/);});
 test('KIP-64 wording: no old 0.005-0.006 range left in server sources',()=>{
-  for(const f of ['../src/v5/merchant-acceptance.mjs','../docs/MERCHANT_ACCEPTANCE.md'])assert.doesNotMatch(fs.readFileSync(new URL(f,import.meta.url),'utf8'),/0\.005[–-]0\.006/);});
+  // c373: docs/MERCHANT_ACCEPTANCE.md is not part of every tree (the open-source export ships server sources only): checked when present.
+  for(const f of ['../src/v5/merchant-acceptance.mjs','../docs/MERCHANT_ACCEPTANCE.md'].filter((f,i)=>i===0||fs.existsSync(new URL(f,import.meta.url))))assert.doesNotMatch(fs.readFileSync(new URL(f,import.meta.url),'utf8'),/0\.005[–-]0\.006/);});
 test('KIP-64 behaviour (Claude #280): a retried/re-reported close userOp is charged once; next networkFee = previous prepare + close exactly (fork numbers, no markup)',()=>{
   const g=new GasBook(new Database(':memory:'));
   g.recordCharge({account:A,userOpHash:'0xU1',txHash:'0xP1',charged:3456n,kind:'pay'});

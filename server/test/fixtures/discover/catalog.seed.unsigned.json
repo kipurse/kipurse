@@ -14,10 +14,10 @@
    "name_en": "ExampleShop",
    "summary_zh": "给你的作品竞价展示位，按订单用 USDC 付款。",
    "summary_en": "Bid for showcase slots for your work; pay each order in USDC.",
-   "domain": "shop.example",
-   "https_url": "https://shop.example/",
-   "mcp_url": "https://shop.example/api/mcp",
-   "discovery_url": "https://shop.example/.well-known/agent-commerce.json",
+   "domain": "shop.example.com",
+   "https_url": "https://shop.example.com/",
+   "mcp_url": "https://shop.example.com/api/mcp",
+   "discovery_url": "https://shop.example.com/.well-known/agent-commerce.json",
    "payment_protocols": [
     "merchant_order"
    ],
